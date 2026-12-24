@@ -1,7 +1,31 @@
-use std::{collections::{BTreeSet, HashMap}, error::Error, fs, io::Write, os::fd::AsFd, thread, time::{Duration, Instant}};
-use wayland_client::{event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_registry, wl_seat::{self, WlSeat}}, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
-use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 as VkManager, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 as Vk};
-use wayland_protocols_wlr::foreign_toplevel::v1::client::{zwlr_foreign_toplevel_handle_v1::{self as handle, ZwlrForeignToplevelHandleV1 as Handle}, zwlr_foreign_toplevel_manager_v1::{self as toplevels, ZwlrForeignToplevelManagerV1 as Toplevels}};
+use std::{
+    collections::{BTreeSet, HashMap},
+    error::Error,
+    fs,
+    io::Write,
+    os::fd::AsFd,
+    thread,
+    time::{Duration, Instant},
+};
+use wayland_client::{
+    event_created_child,
+    globals::{registry_queue_init, GlobalListContents},
+    protocol::{
+        wl_registry,
+        wl_seat::{self, WlSeat},
+    },
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 as VkManager,
+    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 as Vk,
+};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1::{self as handle, ZwlrForeignToplevelHandleV1 as Handle},
+    zwlr_foreign_toplevel_manager_v1::{
+        self as toplevels, ZwlrForeignToplevelManagerV1 as Toplevels,
+    },
+};
 
 const CTRL: char = '\u{11}';
 
@@ -45,8 +69,12 @@ impl Keyboard {
         let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
         let qh = queue.handle();
         let seat: WlSeat = globals.bind(&qh, 1..=1, ())?;
-        let manager: VkManager = globals.bind(&qh, 1..=1, ()).map_err(|_| "compositor lacks virtual-keyboard (GNOME is unsupported)")?;
-        let _: Toplevels = globals.bind(&qh, 1..=3, ()).map_err(|_| "compositor lacks wlr-foreign-toplevel (needed for focus safety)")?;
+        let manager: VkManager = globals
+            .bind(&qh, 1..=1, ())
+            .map_err(|_| "compositor lacks virtual-keyboard (GNOME is unsupported)")?;
+        let _: Toplevels = globals
+            .bind(&qh, 1..=3, ())
+            .map_err(|_| "compositor lacks wlr-foreign-toplevel (needed for focus safety)")?;
         let vk = manager.create_virtual_keyboard(&seat, &qh, ());
 
         // One key per distinct character, so any layout and Unicode work.
@@ -71,33 +99,79 @@ impl Keyboard {
         }
         symbols += "modifier_map Control { <K1> };\n";
         let map = format!("xkb_keymap {{\nxkb_keycodes {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types {{ include \"complete\" }};\nxkb_compat {{ include \"complete\" }};\nxkb_symbols {{\n{symbols}}};\n}};\n\0");
-        let tmp = format!("{}/handtype-{}", std::env::var("XDG_RUNTIME_DIR")?, std::process::id());
-        let mut f = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
+        let tmp = format!(
+            "{}/handtype-{}",
+            std::env::var("XDG_RUNTIME_DIR")?,
+            std::process::id()
+        );
+        let mut f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         fs::remove_file(&tmp)?;
         f.write_all(map.as_bytes())?;
         vk.keymap(1, f.as_fd(), map.len() as u32);
 
         let mut state = State::default();
         queue.roundtrip(&mut state)?;
-        Ok(Self { queue, state, vk, seat, title, file: String::new(), codes, start: Instant::now() })
+        Ok(Self {
+            queue,
+            state,
+            vk,
+            seat,
+            title,
+            file: String::new(),
+            codes,
+            start: Instant::now(),
+        })
     }
 
     /// Titles of the open Zed windows.
     pub fn windows(&self) -> Vec<&str> {
-        self.state.0.values().filter(|w| w.matches("")).map(|w| w.title.as_str()).collect()
+        self.state
+            .0
+            .values()
+            .filter(|w| w.matches(""))
+            .map(|w| w.title.as_str())
+            .collect()
     }
 
     pub fn focus(&mut self) -> Result<(), Box<dyn Error>> {
         self.queue.roundtrip(&mut self.state)?;
-        if self.state.0.values().filter(|w| w.matches("") && w.shows(&self.file)).count() > 1 {
-            return Err(format!("several Zed windows show a file named {}, close or switch all but the target", self.file).into());
+        if self
+            .state
+            .0
+            .values()
+            .filter(|w| w.matches("") && w.shows(&self.file))
+            .count()
+            > 1
+        {
+            return Err(format!(
+                "several Zed windows show a file named {}, close or switch all but the target",
+                self.file
+            )
+            .into());
         }
         if self.title.is_empty() {
             return Ok(());
         }
-        let found: Vec<_> = self.state.0.values().filter(|w| w.matches(&self.title)).collect();
-        let [Window { handle: Some(handle), .. }] = found[..] else {
-            return Err(format!("--window must match one Zed window, open: {:?}", self.windows()).into());
+        let found: Vec<_> = self
+            .state
+            .0
+            .values()
+            .filter(|w| w.matches(&self.title))
+            .collect();
+        let [Window {
+            handle: Some(handle),
+            ..
+        }] = found[..]
+        else {
+            return Err(format!(
+                "--window must match one Zed window, open: {:?}",
+                self.windows()
+            )
+            .into());
         };
         handle.activate(&self.seat);
         self.queue.roundtrip(&mut self.state)?;
@@ -108,14 +182,21 @@ impl Keyboard {
     /// Press one key, but only while Zed is focused.
     pub fn tap(&mut self, c: char) -> Result<(), Box<dyn Error>> {
         self.queue.roundtrip(&mut self.state)?;
-        if !self.state.0.values().any(|w| w.active && w.matches(&self.title) && w.shows(&self.file)) {
+        if !self
+            .state
+            .0
+            .values()
+            .any(|w| w.active && w.matches(&self.title) && w.shows(&self.file))
+        {
             return Err("focused Zed window is not showing the target file: stopped typing".into());
         }
         let code = *self.codes.get(&c).ok_or("character missing from keymap")?;
-        self.vk.key(self.start.elapsed().as_millis() as u32, code, 1);
+        self.vk
+            .key(self.start.elapsed().as_millis() as u32, code, 1);
         self.queue.flush()?;
         thread::sleep(Duration::from_millis(fastrand::u64(15..45)));
-        self.vk.key(self.start.elapsed().as_millis() as u32, code, 0);
+        self.vk
+            .key(self.start.elapsed().as_millis() as u32, code, 0);
         self.queue.roundtrip(&mut self.state)?;
         Ok(())
     }
@@ -134,12 +215,27 @@ impl Keyboard {
 }
 
 impl Dispatch<Toplevels, ()> for State {
-    fn event(_: &mut Self, _: &Toplevels, _: toplevels::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &Toplevels,
+        _: toplevels::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
     event_created_child!(State, Toplevels, [toplevels::EVT_TOPLEVEL_OPCODE => (Handle, ())]);
 }
 
 impl Dispatch<Handle, ()> for State {
-    fn event(s: &mut Self, h: &Handle, e: handle::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        s: &mut Self,
+        h: &Handle,
+        e: handle::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         let id = h.id().protocol_id();
         if let handle::Event::Closed = e {
             s.0.remove(&id);
@@ -152,7 +248,11 @@ impl Dispatch<Handle, ()> for State {
             handle::Event::AppId { app_id } => w.app_id = app_id,
             handle::Event::Title { title } => w.title = title,
             handle::Event::State { state } => {
-                w.active = state.chunks_exact(4).any(|b| u32::from_ne_bytes(b.try_into().unwrap()) == 2)
+                w.active = state
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|bytes| u32::from_ne_bytes(*bytes) == 2)
             }
             _ => {}
         }
@@ -167,5 +267,13 @@ macro_rules! ignore {
 ignore!(WlSeat: wl_seat::Event, VkManager: <VkManager as Proxy>::Event, Vk: <Vk as Proxy>::Event);
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }

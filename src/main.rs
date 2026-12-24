@@ -1,6 +1,9 @@
 mod kbd;
 
-use std::{collections::BTreeSet, error::Error, fs, io::Read, path::Path, process::Command, thread, time::Duration};
+use std::{
+    collections::BTreeSet, error::Error, fs, io::Read, path::Path, process::Command, thread,
+    time::Duration,
+};
 
 const USAGE: &str = "usage: handtype <file> [options] < content (see handtype --help)";
 
@@ -42,9 +45,17 @@ fn sleep(ms: u64) {
 fn neighbor(c: char) -> Option<char> {
     for row in ["qwertyuiop", "asdfghjkl", "zxcvbnm"] {
         if let Some(i) = row.find(c.to_ascii_lowercase()) {
-            let j = if i == 0 || (i + 1 < row.len() && fastrand::bool()) { i + 1 } else { i - 1 };
+            let j = if i == 0 || (i + 1 < row.len() && fastrand::bool()) {
+                i + 1
+            } else {
+                i - 1
+            };
             let n = row.as_bytes()[j] as char;
-            return Some(if c.is_ascii_uppercase() { n.to_ascii_uppercase() } else { n });
+            return Some(if c.is_ascii_uppercase() {
+                n.to_ascii_uppercase()
+            } else {
+                n
+            });
         }
     }
     None
@@ -64,7 +75,22 @@ fn pause(c: char, base: f64) -> u64 {
     ms as u64
 }
 
-fn type_text(kb: &mut kbd::Keyboard, text: &str, wpm: f64, typos: f64) -> Result<(), Box<dyn Error>> {
+fn validate_settings(wpm: f64, typos: f64) -> Result<(), &'static str> {
+    if !wpm.is_finite() || wpm <= 0.0 || !(12000.0 / wpm).is_finite() {
+        return Err("WPM must be a finite, usable number greater than zero");
+    }
+    if !typos.is_finite() || !(0.0..=100.0).contains(&typos) {
+        return Err("typos must be a finite percentage between 0 and 100");
+    }
+    Ok(())
+}
+
+fn type_text(
+    kb: &mut kbd::Keyboard,
+    text: &str,
+    wpm: f64,
+    typos: f64,
+) -> Result<(), Box<dyn Error>> {
     kb.ctrl('a')?;
     kb.tap('\u{8}')?;
 
@@ -125,37 +151,92 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let text = text.replace("\r\n", "\n");
-    if text.is_empty() || wpm <= 0.0 {
+    if text.is_empty() {
         return Err(USAGE.into());
     }
+    validate_settings(wpm, typos)?;
 
     let path = Path::new(&file);
-    if fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false) {
-        if !replace {
+    let create_file = match fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err("target is not a regular file".into());
+        }
+        Ok(metadata) if metadata.len() > 0 && !replace => {
             return Err("file is not empty (pass --replace to retype it)".into());
         }
-    } else {
-        fs::write(path, "")?;
-    }
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => return Err(error.into()),
+    };
 
     let mut chars: BTreeSet<char> = text.chars().collect();
     chars.extend('a'..='z');
     chars.extend('A'..='Z');
     let mut kb = kbd::Keyboard::new(chars, window)?;
+    if create_file {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+    }
 
     let zed = std::env::var("HANDTYPE_ZED").unwrap_or_else(|_| "zed".into());
     Command::new(zed).arg(path).status()?;
     sleep(1200);
-    kb.file = path.file_name().ok_or(USAGE)?.to_string_lossy().into_owned();
+    kb.file = path
+        .file_name()
+        .ok_or(USAGE)?
+        .to_string_lossy()
+        .into_owned();
     kb.focus()?;
 
-    type_text(&mut kb, &text, wpm, typos)
-        .map_err(|e| format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving"))?;
+    type_text(&mut kb, &text, wpm, typos).map_err(|e| {
+        format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving")
+    })?;
 
     let saved = fs::read_to_string(path)?;
     if saved.trim_end() != text.trim_end() {
-        return Err("saved file differs from input: check Zed auto-indent/autoclose/completion settings".into());
+        return Err(
+            "saved file differs from input: check Zed auto-indent/autoclose/completion settings"
+                .into(),
+        );
     }
     println!("typed and verified {file}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_settings;
+
+    #[test]
+    fn accepts_valid_settings() {
+        assert!(validate_settings(70.0, 2.0).is_ok());
+        assert!(validate_settings(1.0, 0.0).is_ok());
+        assert!(validate_settings(300.0, 100.0).is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_wpm() {
+        for wpm in [
+            0.0,
+            -1.0,
+            f64::MIN_POSITIVE,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(validate_settings(wpm, 2.0).is_err(), "accepted WPM {wpm}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_typo_percentages() {
+        for typos in [-0.1, 100.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                validate_settings(70.0, typos).is_err(),
+                "accepted typos {typos}"
+            );
+        }
+    }
 }
