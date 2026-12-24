@@ -3,6 +3,8 @@ use wayland_client::{event_created_child, globals::{registry_queue_init, GlobalL
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 as VkManager, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 as Vk};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{zwlr_foreign_toplevel_handle_v1::{self as handle, ZwlrForeignToplevelHandleV1 as Handle}, zwlr_foreign_toplevel_manager_v1::{self as toplevels, ZwlrForeignToplevelManagerV1 as Toplevels}};
 
+const CTRL: char = '\u{11}';
+
 /// Window id -> (app_id, activated)
 #[derive(Default)]
 struct State(HashMap<u32, (String, bool)>);
@@ -26,8 +28,8 @@ impl Keyboard {
         let vk = manager.create_virtual_keyboard(&seat, &qh, ());
 
         // One key per distinct character, so any layout and Unicode work.
-        let mut all = vec!['\u{8}'];
-        all.extend(chars.into_iter().filter(|&c| c != '\u{8}'));
+        let mut all = vec![CTRL, '\u{8}'];
+        all.extend(chars.into_iter().filter(|&c| c != CTRL && c != '\u{8}'));
         if all.len() > 247 {
             return Err("too many distinct characters (max 247)".into());
         }
@@ -35,6 +37,7 @@ impl Keyboard {
         for (i, c) in all.into_iter().enumerate() {
             let code = i as u32 + 1;
             let sym = match c {
+                CTRL => "Control_L".into(),
                 '\u{8}' => "BackSpace".into(),
                 '\n' => "Return".into(),
                 '\t' => "Tab".into(),
@@ -44,6 +47,7 @@ impl Keyboard {
             symbols += &format!("key <K{code}> {{ [ {sym} ] }};\n");
             codes.insert(c, code);
         }
+        symbols += "modifier_map Control { <K1> };\n";
         let map = format!("xkb_keymap {{\nxkb_keycodes {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types {{ include \"complete\" }};\nxkb_compat {{ include \"complete\" }};\nxkb_symbols {{\n{symbols}}};\n}};\n\0");
         let tmp = format!("{}/handtype-{}", std::env::var("XDG_RUNTIME_DIR")?, std::process::id());
         let mut f = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
@@ -72,8 +76,12 @@ impl Keyboard {
     }
 
     pub fn ctrl(&mut self, c: char) -> Result<(), Box<dyn Error>> {
+        // some compositors ignore modifiers() and need the key held
+        let key = self.codes[&CTRL];
+        self.vk.key(self.start.elapsed().as_millis() as u32, key, 1);
         self.vk.modifiers(4, 0, 0, 0);
         let result = self.tap(c);
+        self.vk.key(self.start.elapsed().as_millis() as u32, key, 0);
         self.vk.modifiers(0, 0, 0, 0);
         self.queue.roundtrip(&mut self.state)?;
         result
