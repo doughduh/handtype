@@ -1,0 +1,114 @@
+use std::{collections::{BTreeSet, HashMap}, error::Error, fs, io::Write, os::fd::AsFd, thread, time::{Duration, Instant}};
+use wayland_client::{event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_registry, wl_seat::{self, WlSeat}}, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 as VkManager, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 as Vk};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{zwlr_foreign_toplevel_handle_v1::{self as handle, ZwlrForeignToplevelHandleV1 as Handle}, zwlr_foreign_toplevel_manager_v1::{self as toplevels, ZwlrForeignToplevelManagerV1 as Toplevels}};
+
+/// Window id -> (app_id, activated)
+#[derive(Default)]
+struct State(HashMap<u32, (String, bool)>);
+
+pub struct Keyboard {
+    queue: EventQueue<State>,
+    state: State,
+    vk: Vk,
+    codes: HashMap<char, u32>,
+    start: Instant,
+}
+
+impl Keyboard {
+    pub fn new(chars: BTreeSet<char>) -> Result<Self, Box<dyn Error>> {
+        let conn = Connection::connect_to_env()?;
+        let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
+        let qh = queue.handle();
+        let seat: WlSeat = globals.bind(&qh, 1..=1, ())?;
+        let manager: VkManager = globals.bind(&qh, 1..=1, ()).map_err(|_| "compositor lacks virtual-keyboard (GNOME is unsupported)")?;
+        let _: Toplevels = globals.bind(&qh, 1..=3, ()).map_err(|_| "compositor lacks wlr-foreign-toplevel (needed for focus safety)")?;
+        let vk = manager.create_virtual_keyboard(&seat, &qh, ());
+
+        // One key per distinct character, so any layout and Unicode work.
+        let mut all = vec!['\u{8}'];
+        all.extend(chars.into_iter().filter(|&c| c != '\u{8}'));
+        if all.len() > 247 {
+            return Err("too many distinct characters (max 247)".into());
+        }
+        let (mut codes, mut keycodes, mut symbols) = (HashMap::new(), String::new(), String::new());
+        for (i, c) in all.into_iter().enumerate() {
+            let code = i as u32 + 1;
+            let sym = match c {
+                '\u{8}' => "BackSpace".into(),
+                '\n' => "Return".into(),
+                '\t' => "Tab".into(),
+                c => format!("U{:04X}", c as u32),
+            };
+            keycodes += &format!("<K{code}> = {};\n", code + 8);
+            symbols += &format!("key <K{code}> {{ [ {sym} ] }};\n");
+            codes.insert(c, code);
+        }
+        let map = format!("xkb_keymap {{\nxkb_keycodes {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types {{ include \"complete\" }};\nxkb_compat {{ include \"complete\" }};\nxkb_symbols {{\n{symbols}}};\n}};\n\0");
+        let tmp = format!("{}/handtype-{}", std::env::var("XDG_RUNTIME_DIR")?, std::process::id());
+        let mut f = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
+        fs::remove_file(&tmp)?;
+        f.write_all(map.as_bytes())?;
+        vk.keymap(1, f.as_fd(), map.len() as u32);
+
+        let mut state = State::default();
+        queue.roundtrip(&mut state)?;
+        Ok(Self { queue, state, vk, codes, start: Instant::now() })
+    }
+
+    /// Press one key, but only while Zed is focused.
+    pub fn tap(&mut self, c: char) -> Result<(), Box<dyn Error>> {
+        self.queue.roundtrip(&mut self.state)?;
+        if !self.state.0.values().any(|(id, active)| *active && id.to_lowercase().contains("zed")) {
+            return Err("Zed is not focused: stopped typing".into());
+        }
+        let code = *self.codes.get(&c).ok_or("character missing from keymap")?;
+        self.vk.key(self.start.elapsed().as_millis() as u32, code, 1);
+        self.queue.flush()?;
+        thread::sleep(Duration::from_millis(fastrand::u64(15..45)));
+        self.vk.key(self.start.elapsed().as_millis() as u32, code, 0);
+        self.queue.roundtrip(&mut self.state)?;
+        Ok(())
+    }
+
+    pub fn ctrl(&mut self, c: char) -> Result<(), Box<dyn Error>> {
+        self.vk.modifiers(4, 0, 0, 0);
+        let result = self.tap(c);
+        self.vk.modifiers(0, 0, 0, 0);
+        self.queue.roundtrip(&mut self.state)?;
+        result
+    }
+}
+
+impl Dispatch<Toplevels, ()> for State {
+    fn event(_: &mut Self, _: &Toplevels, _: toplevels::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    event_created_child!(State, Toplevels, [toplevels::EVT_TOPLEVEL_OPCODE => (Handle, ())]);
+}
+
+impl Dispatch<Handle, ()> for State {
+    fn event(s: &mut Self, h: &Handle, e: handle::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let id = h.id().protocol_id();
+        match e {
+            handle::Event::AppId { app_id } => s.0.entry(id).or_default().0 = app_id,
+            handle::Event::State { state } => {
+                s.0.entry(id).or_default().1 = state.chunks_exact(4).any(|b| u32::from_ne_bytes(b.try_into().unwrap()) == 2)
+            }
+            handle::Event::Closed => {
+                s.0.remove(&id);
+                h.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+macro_rules! ignore {
+    ($($t:ty: $e:ty),*) => {$(impl Dispatch<$t, ()> for State {
+        fn event(_: &mut Self, _: &$t, _: $e, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    })*};
+}
+ignore!(WlSeat: wl_seat::Event, VkManager: <VkManager as Proxy>::Event, Vk: <Vk as Proxy>::Event);
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
