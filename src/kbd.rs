@@ -5,20 +5,35 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{zwlr_foreign_toplevel_
 
 const CTRL: char = '\u{11}';
 
-/// Window id -> (app_id, activated)
 #[derive(Default)]
-struct State(HashMap<u32, (String, bool)>);
+struct Window {
+    app_id: String,
+    title: String,
+    active: bool,
+    handle: Option<Handle>,
+}
+
+impl Window {
+    fn matches(&self, title: &str) -> bool {
+        self.app_id.to_lowercase().contains("zed") && self.title.contains(title)
+    }
+}
+
+#[derive(Default)]
+struct State(HashMap<u32, Window>);
 
 pub struct Keyboard {
     queue: EventQueue<State>,
     state: State,
     vk: Vk,
+    seat: WlSeat,
+    title: String,
     codes: HashMap<char, u32>,
     start: Instant,
 }
 
 impl Keyboard {
-    pub fn new(chars: BTreeSet<char>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(chars: BTreeSet<char>, title: String) -> Result<Self, Box<dyn Error>> {
         let conn = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
         let qh = queue.handle();
@@ -57,13 +72,29 @@ impl Keyboard {
 
         let mut state = State::default();
         queue.roundtrip(&mut state)?;
-        Ok(Self { queue, state, vk, codes, start: Instant::now() })
+        Ok(Self { queue, state, vk, seat, title, codes, start: Instant::now() })
+    }
+
+    pub fn focus(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.title.is_empty() {
+            return Ok(());
+        }
+        self.queue.roundtrip(&mut self.state)?;
+        let found: Vec<_> = self.state.0.values().filter(|w| w.matches(&self.title)).collect();
+        let [Window { handle: Some(handle), .. }] = found[..] else {
+            let open: Vec<_> = self.state.0.values().filter(|w| w.matches("")).map(|w| &w.title).collect();
+            return Err(format!("--window must match one Zed window, open: {open:?}").into());
+        };
+        handle.activate(&self.seat);
+        self.queue.roundtrip(&mut self.state)?;
+        thread::sleep(Duration::from_millis(300));
+        Ok(())
     }
 
     /// Press one key, but only while Zed is focused.
     pub fn tap(&mut self, c: char) -> Result<(), Box<dyn Error>> {
         self.queue.roundtrip(&mut self.state)?;
-        if !self.state.0.values().any(|(id, active)| *active && id.to_lowercase().contains("zed")) {
+        if !self.state.0.values().any(|w| w.active && w.matches(&self.title)) {
             return Err("Zed is not focused: stopped typing".into());
         }
         let code = *self.codes.get(&c).ok_or("character missing from keymap")?;
@@ -96,14 +127,18 @@ impl Dispatch<Toplevels, ()> for State {
 impl Dispatch<Handle, ()> for State {
     fn event(s: &mut Self, h: &Handle, e: handle::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let id = h.id().protocol_id();
+        if let handle::Event::Closed = e {
+            s.0.remove(&id);
+            h.destroy();
+            return;
+        }
+        let w = s.0.entry(id).or_default();
+        w.handle = Some(h.clone());
         match e {
-            handle::Event::AppId { app_id } => s.0.entry(id).or_default().0 = app_id,
+            handle::Event::AppId { app_id } => w.app_id = app_id,
+            handle::Event::Title { title } => w.title = title,
             handle::Event::State { state } => {
-                s.0.entry(id).or_default().1 = state.chunks_exact(4).any(|b| u32::from_ne_bytes(b.try_into().unwrap()) == 2)
-            }
-            handle::Event::Closed => {
-                s.0.remove(&id);
-                h.destroy();
+                w.active = state.chunks_exact(4).any(|b| u32::from_ne_bytes(b.try_into().unwrap()) == 2)
             }
             _ => {}
         }

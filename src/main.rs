@@ -2,7 +2,7 @@ mod kbd;
 
 use std::{collections::BTreeSet, error::Error, fs, io::Read, path::Path, process::Command, thread, time::Duration};
 
-const USAGE: &str = "usage: handtype <file> [--wpm N] [--typos PERCENT] [--replace] < content";
+const USAGE: &str = "usage: handtype <file> [--wpm N] [--typos PERCENT] [--replace] [--window TITLE] < content";
 
 fn sleep(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
@@ -35,12 +35,14 @@ fn pause(c: char, base: f64) -> u64 {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let (mut file, mut wpm, mut typos, mut replace) = (None, 70.0_f64, 2.0_f64, false);
+    let mut window = String::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--wpm" => wpm = args.next().ok_or(USAGE)?.parse()?,
             "--typos" => typos = args.next().ok_or(USAGE)?.parse()?,
             "--replace" => replace = true,
+            "--window" => window = args.next().ok_or(USAGE)?,
             _ => file = Some(a),
         }
     }
@@ -64,11 +66,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut chars: BTreeSet<char> = text.chars().collect();
     chars.extend('a'..='z');
     chars.extend('A'..='Z');
-    let mut kb = kbd::Keyboard::new(chars)?;
+    let mut kb = kbd::Keyboard::new(chars, window)?;
 
     let zed = std::env::var("HANDTYPE_ZED").unwrap_or_else(|_| "zed".into());
     Command::new(zed).arg(path).status()?;
     sleep(1200);
+    kb.focus()?;
 
     kb.ctrl('a')?;
     kb.tap('\u{8}')?;
