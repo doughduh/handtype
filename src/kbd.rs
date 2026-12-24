@@ -17,6 +17,11 @@ impl Window {
     fn matches(&self, title: &str) -> bool {
         self.app_id.to_lowercase().contains("zed") && self.title.contains(title)
     }
+
+    /// Zed titles are "project — file name"
+    fn shows(&self, file: &str) -> bool {
+        self.title.rsplit(" — ").next() == Some(file)
+    }
 }
 
 #[derive(Default)]
@@ -77,15 +82,22 @@ impl Keyboard {
         Ok(Self { queue, state, vk, seat, title, file: String::new(), codes, start: Instant::now() })
     }
 
+    /// Titles of the open Zed windows.
+    pub fn windows(&self) -> Vec<&str> {
+        self.state.0.values().filter(|w| w.matches("")).map(|w| w.title.as_str()).collect()
+    }
+
     pub fn focus(&mut self) -> Result<(), Box<dyn Error>> {
+        self.queue.roundtrip(&mut self.state)?;
+        if self.state.0.values().filter(|w| w.matches("") && w.shows(&self.file)).count() > 1 {
+            return Err(format!("several Zed windows show a file named {}, close or switch all but the target", self.file).into());
+        }
         if self.title.is_empty() {
             return Ok(());
         }
-        self.queue.roundtrip(&mut self.state)?;
         let found: Vec<_> = self.state.0.values().filter(|w| w.matches(&self.title)).collect();
         let [Window { handle: Some(handle), .. }] = found[..] else {
-            let open: Vec<_> = self.state.0.values().filter(|w| w.matches("")).map(|w| &w.title).collect();
-            return Err(format!("--window must match one Zed window, open: {open:?}").into());
+            return Err(format!("--window must match one Zed window, open: {:?}", self.windows()).into());
         };
         handle.activate(&self.seat);
         self.queue.roundtrip(&mut self.state)?;
@@ -96,7 +108,7 @@ impl Keyboard {
     /// Press one key, but only while Zed is focused.
     pub fn tap(&mut self, c: char) -> Result<(), Box<dyn Error>> {
         self.queue.roundtrip(&mut self.state)?;
-        if !self.state.0.values().any(|w| w.active && w.matches(&self.title) && w.title.ends_with(&self.file)) {
+        if !self.state.0.values().any(|w| w.active && w.matches(&self.title) && w.shows(&self.file)) {
             return Err("focused Zed window is not showing the target file: stopped typing".into());
         }
         let code = *self.codes.get(&c).ok_or("character missing from keymap")?;

@@ -2,7 +2,7 @@ mod kbd;
 
 use std::{collections::BTreeSet, error::Error, fs, io::Read, path::Path, process::Command, thread, time::Duration};
 
-const USAGE: &str = "usage: handtype <file> [--wpm N] [--typos PERCENT] [--replace] [--window TITLE] < content";
+const USAGE: &str = "usage: handtype <file> [--wpm N] [--typos PERCENT] [--replace] [--window TITLE] < content\n       handtype --list";
 
 fn sleep(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
@@ -33,9 +33,40 @@ fn pause(c: char, base: f64) -> u64 {
     ms as u64
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn type_text(kb: &mut kbd::Keyboard, text: &str, wpm: f64, typos: f64) -> Result<(), Box<dyn Error>> {
+    kb.ctrl('a')?;
+    kb.tap('\u{8}')?;
+
+    let base = 12000.0 / wpm; // ms per char at 5 chars per word
+    for c in text.chars() {
+        if fastrand::f64() * 100.0 < typos {
+            if let Some(n) = neighbor(c) {
+                kb.tap(n)?;
+                sleep(pause(n, base) + 180);
+                kb.tap('\u{8}')?;
+                sleep(pause(' ', base));
+            }
+        }
+        kb.tap(c)?;
+        sleep(pause(c, base));
+    }
+    sleep(300);
+    kb.ctrl('s')?;
+    sleep(700);
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     let (mut file, mut wpm, mut typos, mut replace) = (None, 70.0_f64, 2.0_f64, false);
     let mut window = String::new();
+    let mut list = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -43,8 +74,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--typos" => typos = args.next().ok_or(USAGE)?.parse()?,
             "--replace" => replace = true,
             "--window" => window = args.next().ok_or(USAGE)?,
+            "--list" => list = true,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ if a.starts_with('-') => return Err(format!("unknown option {a}\n{USAGE}").into()),
+            _ if file.is_some() => return Err(format!("unexpected argument {a}\n{USAGE}").into()),
             _ => file = Some(a),
         }
+    }
+    if list {
+        for title in kbd::Keyboard::new(BTreeSet::new(), window)?.windows() {
+            println!("{title}");
+        }
+        return Ok(());
     }
     let file = file.ok_or(USAGE)?;
     let mut text = String::new();
@@ -71,28 +115,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let zed = std::env::var("HANDTYPE_ZED").unwrap_or_else(|_| "zed".into());
     Command::new(zed).arg(path).status()?;
     sleep(1200);
-    kb.focus()?;
     kb.file = path.file_name().ok_or(USAGE)?.to_string_lossy().into_owned();
+    kb.focus()?;
 
-    kb.ctrl('a')?;
-    kb.tap('\u{8}')?;
-
-    let base = 12000.0 / wpm; // ms per char at 5 chars per word
-    for c in text.chars() {
-        if fastrand::f64() * 100.0 < typos {
-            if let Some(n) = neighbor(c) {
-                kb.tap(n)?;
-                sleep(pause(n, base) + 180);
-                kb.tap('\u{8}')?;
-                sleep(pause(' ', base));
-            }
-        }
-        kb.tap(c)?;
-        sleep(pause(c, base));
-    }
-    sleep(300);
-    kb.ctrl('s')?;
-    sleep(700);
+    type_text(&mut kb, &text, wpm, typos)
+        .map_err(|e| format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving"))?;
 
     let saved = fs::read_to_string(path)?;
     if saved.trim_end() != text.trim_end() {

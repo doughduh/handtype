@@ -27,5 +27,6 @@ If Vim mode is on, turn it off.
 ## Options
     --wpm 70      typing speed
     --window TEXT focus and type only in the Zed window with TEXT in its title
+    --list        print the open Zed window titles
     --typos 2     percent chance of a typo (then corrected); 0 disables
     HANDTYPE_ZED  Zed launcher name (e.g. zeditor on Arch)
