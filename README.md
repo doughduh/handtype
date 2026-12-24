@@ -17,12 +17,13 @@ Types code into Zed like a person, on Wayland (Hyprland, Sway, niri and other wl
 If Vim mode is on, turn it off.
 
 ## Add to AGENTS.md (for the T3 Code agent)
-    To create or rewrite a file, do not use edit tools. Pipe the full content to handtype:
+    To create or rewrite a file, do not use edit tools. Use handtype:
+
     handtype path/to/file <<'END'
-    ...content...
+    ...full file content...
     END
-    Add --replace if the file already has content. Run one at a time, with no command
-    timeout shorter than the typing time. If it fails, report the error and stop.
+
+    Run `handtype --help` first and follow it.
 
 ## Options
     --wpm 70      typing speed

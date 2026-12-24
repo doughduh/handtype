@@ -2,7 +2,38 @@ mod kbd;
 
 use std::{collections::BTreeSet, error::Error, fs, io::Read, path::Path, process::Command, thread, time::Duration};
 
-const USAGE: &str = "usage: handtype <file> [--wpm N] [--typos PERCENT] [--replace] [--window TITLE] < content\n       handtype --list";
+const USAGE: &str = "usage: handtype <file> [options] < content (see handtype --help)";
+
+const HELP: &str = r#"handtype: type a file into Zed with real key presses
+
+USAGE
+  handtype <file> [options] <<'END'
+  ...full file content...
+  END
+  handtype --list
+
+OPTIONS
+  --replace       retype a file that already has content
+  --window TEXT   use the Zed window with TEXT in its title
+  --wpm N         typing speed (default 70)
+  --typos N       percent chance of a corrected typo (default 2, 0 disables)
+  --list          print the open Zed window titles
+  -h, --help      show this help
+
+RULES FOR AGENTS
+  Send the whole file, not a diff or a part of it.
+  Quote the marker ('END') so the shell leaves the code unchanged.
+  Pick a marker that is not a line in the content.
+  Run one at a time, with a timeout longer than the typing time
+  (at 70 wpm, about 6 characters per second, plus pauses).
+  If it fails, report the error and stop.
+
+ZED SETTINGS
+  Turn off Vim mode, auto-indent, autoclose, completions, edit
+  predictions and format on save. The README has the exact keys.
+
+ENVIRONMENT
+  HANDTYPE_ZED    Zed launcher (default zed, e.g. zeditor on Arch)"#;
 
 fn sleep(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
@@ -76,7 +107,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--window" => window = args.next().ok_or(USAGE)?,
             "--list" => list = true,
             "-h" | "--help" => {
-                println!("{USAGE}");
+                println!("{HELP}");
                 return Ok(());
             }
             _ if a.starts_with('-') => return Err(format!("unknown option {a}\n{USAGE}").into()),
