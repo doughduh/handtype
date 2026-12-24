@@ -28,6 +28,8 @@ pub struct Keyboard {
     vk: Vk,
     seat: WlSeat,
     title: String,
+    /// Name of the target file; the focused window must be showing it
+    pub file: String,
     codes: HashMap<char, u32>,
     start: Instant,
 }
@@ -72,7 +74,7 @@ impl Keyboard {
 
         let mut state = State::default();
         queue.roundtrip(&mut state)?;
-        Ok(Self { queue, state, vk, seat, title, codes, start: Instant::now() })
+        Ok(Self { queue, state, vk, seat, title, file: String::new(), codes, start: Instant::now() })
     }
 
     pub fn focus(&mut self) -> Result<(), Box<dyn Error>> {
@@ -94,8 +96,8 @@ impl Keyboard {
     /// Press one key, but only while Zed is focused.
     pub fn tap(&mut self, c: char) -> Result<(), Box<dyn Error>> {
         self.queue.roundtrip(&mut self.state)?;
-        if !self.state.0.values().any(|w| w.active && w.matches(&self.title)) {
-            return Err("Zed is not focused: stopped typing".into());
+        if !self.state.0.values().any(|w| w.active && w.matches(&self.title) && w.title.ends_with(&self.file)) {
+            return Err("focused Zed window is not showing the target file: stopped typing".into());
         }
         let code = *self.codes.get(&c).ok_or("character missing from keymap")?;
         self.vk.key(self.start.elapsed().as_millis() as u32, code, 1);

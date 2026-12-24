@@ -72,6 +72,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Command::new(zed).arg(path).status()?;
     sleep(1200);
     kb.focus()?;
+    kb.file = path.file_name().ok_or(USAGE)?.to_string_lossy().into_owned();
 
     kb.ctrl('a')?;
     kb.tap('\u{8}')?;
