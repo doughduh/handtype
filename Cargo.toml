@@ -8,5 +8,5 @@ wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 fastrand = "2"
-font8x8 = "0.3"
+fontdue = "0.9"
 serde_json = "1"
