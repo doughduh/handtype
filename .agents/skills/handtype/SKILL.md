@@ -31,6 +31,7 @@ Use `--replace` with the whole file only when most of it changes.
 
 Read the code once and fix it before it goes in:
 - plain names, simple structure, one style across the file
+- basic constructs only: simple loops and ifs, no clever one-liners, no advanced features or heavy abstraction
 - no comments that restate the code, no banners, no unused helpers or options
 - nothing the task did not ask for
 
