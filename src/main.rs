@@ -38,6 +38,7 @@ OPTIONS
   --thread ID     message this T3 Code thread on done or error
   --chatty        with --thread, also message on start, rest and return
   --trust         press Return once on Zed's trust dialog if the file is not showing
+  --check CMD     run CMD after verifying, a failure stops --run and --commit
   --run CMD       after the file is verified, type CMD into Zed's terminal
   --commit MSG    after the file is verified, commit only that file with MSG
   --estimate      print the rough typing time and exit
@@ -156,6 +157,7 @@ struct Opts {
     commit: Option<String>,
     trust: bool,
     run: Option<String>,
+    check: Option<String>,
     /// pee, eat, off: (every, length) in seconds
     away: [(Range, Range); 3],
 }
@@ -334,6 +336,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         commit: None,
         trust: false,
         run: None,
+        check: None,
         away: [((0.0, 0.0), (0.0, 0.0)); 3],
     };
     let mut window = String::new();
@@ -356,6 +359,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--edit" => edit = true,
             "--chatty" => o.chatty = true,
             "--trust" => o.trust = true,
+            "--check" => o.check = Some(args.next().ok_or(USAGE)?),
             "--run" => o.run = Some(args.next().ok_or(USAGE)?),
             "--commit" => o.commit = Some(args.next().ok_or(USAGE)?),
             "--window" => window = args.next().ok_or(USAGE)?,
@@ -469,6 +473,11 @@ fn session(
         );
     }
     println!("typed and verified {file}");
+    if let Some(cmd) = &o.check {
+        if !Command::new("sh").args(["-c", cmd]).status()?.success() {
+            return Err(format!("check failed: {cmd}").into());
+        }
+    }
     if let Some(cmd) = &o.run {
         terminal(&mut kb, cmd)?;
     }
@@ -523,6 +532,7 @@ mod tests {
         commit: None,
         trust: false,
         run: None,
+        check: None,
             away: [((0.0, 0.0), (0.0, 0.0)); 3],
         })
     }
