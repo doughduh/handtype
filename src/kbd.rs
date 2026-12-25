@@ -143,7 +143,7 @@ impl Keyboard {
             .state
             .0
             .values()
-            .filter(|w| w.matches("") && w.shows(&self.file))
+            .filter(|w| w.matches(&self.title) && w.shows(&self.file))
             .count()
             > 1
         {
@@ -154,6 +154,16 @@ impl Keyboard {
             .into());
         }
         if self.title.is_empty() {
+            let shown = self
+                .state
+                .0
+                .values()
+                .find(|w| w.matches("") && w.shows(&self.file));
+            if let Some(handle) = shown.and_then(|w| w.handle.as_ref()) {
+                handle.activate(&self.seat);
+                self.queue.roundtrip(&mut self.state)?;
+                thread::sleep(Duration::from_millis(300));
+            }
             return Ok(());
         }
         let found: Vec<_> = self
@@ -176,6 +186,16 @@ impl Keyboard {
         handle.activate(&self.seat);
         self.queue.roundtrip(&mut self.state)?;
         thread::sleep(Duration::from_millis(300));
+        Ok(())
+    }
+
+    /// Sleep while still reading events, so a long rest does not drop the connection.
+    pub fn idle(&mut self, secs: f64) -> Result<(), Box<dyn Error>> {
+        let end = Instant::now() + Duration::from_secs_f64(secs);
+        while Instant::now() < end {
+            thread::sleep((end - Instant::now()).min(Duration::from_secs(1)));
+            self.queue.roundtrip(&mut self.state)?;
+        }
         Ok(())
     }
 

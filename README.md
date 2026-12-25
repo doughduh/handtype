@@ -26,8 +26,21 @@ If Vim mode is on, turn it off.
     Run `handtype --help` first and follow it.
 
 ## Options
-    --wpm 70      typing speed
+    --wpm 35-55   typing speed, number or range, changes every line
     --window TEXT focus and type only in the Zed window with TEXT in its title
+    --think 4-8   percent chance of a long pause after a line
+    --break-every 0  seconds between rest breaks, about; 0 disables
+    --break-for 10-30  rest length in seconds
+    --browse URL  open URL in the browser during each rest (needs --break-every)
+    HANDTYPE_BROWSER  browser for --browse (default xdg-open)
+    --pee 45      pee rest every 45 minutes or so, 2-5 minutes long
+    --eat 180:30  meal rest every 180 minutes or so, about 30 minutes long
+    --off 240     long time away, 45-90 minutes
+                  all three take EVERY[:LENGTH] in minutes, numbers or ranges
+    --thread ID   message this T3 Code thread on start, rest, return, done, error
+                  run in background: setsid -f handtype FILE --thread ID <<'END'
+    HANDTYPE_T3   T3 Code CLI (default t3)
+    --estimate    print the rough typing time and exit
     --list        print the open Zed window titles
-    --typos 2     percent chance of a typo (then corrected); 0 disables
+    --typos 1-3   percent chance of a corrected typo, number or range; 0 disables
     HANDTYPE_ZED  Zed launcher name (e.g. zeditor on Arch)

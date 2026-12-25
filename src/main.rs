@@ -1,8 +1,14 @@
 mod kbd;
 
 use std::{
-    collections::BTreeSet, error::Error, fs, io::Read, path::Path, process::Command, thread,
-    time::Duration,
+    collections::BTreeSet,
+    error::Error,
+    fs,
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 const USAGE: &str = "usage: handtype <file> [options] < content (see handtype --help)";
@@ -16,10 +22,20 @@ USAGE
   handtype --list
 
 OPTIONS
+  N is a number or a range like 40-60. One number still varies wpm and breaks.
   --replace       retype a file that already has content
   --window TEXT   use the Zed window with TEXT in its title
-  --wpm N         typing speed (default 70)
-  --typos N       percent chance of a corrected typo (default 2, 0 disables)
+  --wpm N         typing speed, changes every line (default 35-55)
+  --typos N       percent chance of a corrected typo (default 1-3, 0 disables)
+  --think N       percent chance of a long pause after a line (default 4-8)
+  --break-every S rest about every S seconds, between lines (default 0, off)
+  --break-for S   rest length in seconds, about (default 10-30)
+  --browse URL    open URL in the browser during each rest (needs --break-every)
+  --pee E[:L]     pee rest every E minutes for L minutes (L default 2-5)
+  --eat E[:L]     meal rest, same form (L default 20-40)
+  --off E[:L]     long time away, same form (L default 45-90)
+  --thread ID     message this T3 Code thread on start, rest, return, done, error
+  --estimate      print the rough typing time and exit
   --list          print the open Zed window titles
   -h, --help      show this help
 
@@ -28,15 +44,26 @@ RULES FOR AGENTS
   Quote the marker ('END') so the shell leaves the code unchanged.
   Pick a marker that is not a line in the content.
   Run one at a time, with a timeout longer than the typing time
-  (at 70 wpm, about 6 characters per second, plus pauses).
+  (--estimate prints it, with the same options and content).
+  Stay on the Zed window and keep the screen unlocked during rests.
+  Rest timers start over on every run.
   If it fails, report the error and stop.
+
+T3 CODE
+  Start in the background with your own thread id (t3 thread list),
+  then end your turn:
+    setsid -f handtype <file> --thread ID <<'END'
+  Each message starts a turn: react briefly, in your own way.
+  Start the next file only after "done".
 
 ZED SETTINGS
   Turn off Vim mode, auto-indent, autoclose, completions, edit
   predictions and format on save. The README has the exact keys.
 
 ENVIRONMENT
-  HANDTYPE_ZED    Zed launcher (default zed, e.g. zeditor on Arch)"#;
+  HANDTYPE_ZED    Zed launcher (default zed, e.g. zeditor on Arch)
+  HANDTYPE_BROWSER  browser for --browse (default xdg-open)
+  HANDTYPE_T3       T3 Code CLI for --thread (default t3)"#;
 
 fn sleep(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
@@ -62,11 +89,11 @@ fn neighbor(c: char) -> Option<char> {
 }
 
 /// Delay after typing `c`: jittered base speed plus pauses where people think.
-fn pause(c: char, base: f64) -> u64 {
+fn pause(c: char, base: f64, think: f64) -> u64 {
     let mut ms = base * (0.45 + fastrand::f64() + fastrand::f64().powi(4) * 1.5);
     if c == '\n' {
         ms += 150.0 + fastrand::f64() * 600.0;
-        if fastrand::u8(..100) < 6 {
+        if fastrand::f64() * 100.0 < think {
             ms += 1500.0 + fastrand::f64() * 3000.0;
         }
     } else if " .,;:({".contains(c) {
@@ -75,37 +102,150 @@ fn pause(c: char, base: f64) -> u64 {
     ms as u64
 }
 
-fn validate_settings(wpm: f64, typos: f64) -> Result<(), &'static str> {
-    if !wpm.is_finite() || wpm <= 0.0 || !(12000.0 / wpm).is_finite() {
-        return Err("WPM must be a finite, usable number greater than zero");
+type Range = (f64, f64);
+
+fn pick((lo, hi): Range) -> f64 {
+    lo + fastrand::f64() * (hi - lo)
+}
+
+fn mid((lo, hi): Range) -> f64 {
+    (lo + hi) / 2.0
+}
+
+/// "A-B" as is, "N" widened by `spread` of itself on both sides.
+fn range(s: &str, spread: f64) -> Result<Range, std::num::ParseFloatError> {
+    match s.split_once('-') {
+        Some((lo, hi)) if !lo.is_empty() && !lo.ends_with('e') => Ok((lo.parse()?, hi.parse()?)),
+        _ => {
+            let n: f64 = s.parse()?;
+            Ok((n * (1.0 - spread), n * (1.0 + spread)))
+        }
     }
-    if !typos.is_finite() || !(0.0..=100.0).contains(&typos) {
-        return Err("typos must be a finite percentage between 0 and 100");
+}
+
+/// Mean typing time in seconds, typos left out.
+fn estimate(text: &str, o: &Opts) -> f64 {
+    let chars = text.chars().count() as f64;
+    let lines = text.matches('\n').count() as f64;
+    let typing = (chars * (12000.0 / mid(o.wpm) * 1.3 + 30.0)
+        + lines * (450.0 + mid(o.think) / 100.0 * 3000.0))
+        / 1000.0;
+    let rests: f64 = [(o.break_every, o.break_for)]
+        .iter()
+        .chain(&o.away)
+        .filter(|&&(e, _)| mid(e) > 0.0)
+        .map(|&(e, l)| typing / mid(e) * mid(l))
+        .sum();
+    typing + rests
+}
+
+struct Opts {
+    wpm: Range,
+    typos: Range,
+    think: Range,
+    break_every: Range,
+    break_for: Range,
+    browse: Option<String>,
+    thread: Option<String>,
+    /// pee, eat, off: (every, length) in seconds
+    away: [(Range, Range); 3],
+}
+
+/// "E" or "E:L" in minutes to seconds.
+fn away(s: &str, length: Range) -> Result<(Range, Range), std::num::ParseFloatError> {
+    let (every, length) = match s.split_once(':') {
+        Some((e, l)) => (e, range(l, 0.5)?),
+        None => (s, length),
+    };
+    let secs = |(lo, hi): Range| (lo * 60.0, hi * 60.0);
+    Ok((secs(range(every, 0.5)?), secs(length)))
+}
+
+fn validate_settings(o: &Opts) -> Result<(), &'static str> {
+    let within = |(lo, hi): Range, max: f64| 0.0 <= lo && lo <= hi && hi <= max;
+    let (slow, fast) = o.wpm;
+    if !(slow > 0.0 && slow <= fast && fast.is_finite() && (12000.0 / slow).is_finite()) {
+        return Err("WPM must be greater than zero, low to high");
+    }
+    if !within(o.typos, 100.0) || !within(o.think, 100.0) {
+        return Err("typos and think must be percentages between 0 and 100, low to high");
+    }
+    if o.browse.is_some() && o.break_every.1 == 0.0 {
+        return Err("--browse needs --break-every");
+    }
+    if !within(o.break_every, 86400.0) || !within(o.break_for, 86400.0) {
+        return Err("break times must be between 0 and 86400 seconds, low to high");
+    }
+    if !o
+        .away
+        .iter()
+        .all(|&(e, l)| within(e, 86400.0) && within(l, 86400.0))
+    {
+        return Err("pee, eat and off times must be between 0 and 1440 minutes, low to high");
     }
     Ok(())
 }
 
-fn type_text(
-    kb: &mut kbd::Keyboard,
-    text: &str,
-    wpm: f64,
-    typos: f64,
-) -> Result<(), Box<dyn Error>> {
+/// A failed message is only a warning, typing goes on.
+fn tell(o: &Opts, message: &str) {
+    let Some(thread) = &o.thread else { return };
+    let t3 = std::env::var("HANDTYPE_T3").unwrap_or_else(|_| "t3".into());
+    let sent = Command::new(t3)
+        .args(["thread", "send", thread, &format!("handtype: {message}")])
+        .stdout(Stdio::null())
+        .status();
+    if !sent.is_ok_and(|s| s.success()) {
+        eprintln!("warning: could not message the T3 thread");
+    }
+}
+
+fn type_text(kb: &mut kbd::Keyboard, text: &str, o: &Opts) -> Result<(), Box<dyn Error>> {
     kb.ctrl('a')?;
     kb.tap('\u{8}')?;
 
-    let base = 12000.0 / wpm; // ms per char at 5 chars per word
+    // ms per char at 5 chars per word
+    let roll = || (12000.0 / pick(o.wpm), pick(o.typos), pick(o.think));
+    let (mut base, mut typos, mut think) = roll();
+    let [pee, eat, off] = o.away;
+    let rests = [(o.break_every, o.break_for), pee, eat, off];
+    let mut timers = rests.map(|(every, _)| (Instant::now(), pick(every)));
     for c in text.chars() {
         if fastrand::f64() * 100.0 < typos {
             if let Some(n) = neighbor(c) {
                 kb.tap(n)?;
-                sleep(pause(n, base) + 180);
+                sleep(pause(n, base, think) + 180);
                 kb.tap('\u{8}')?;
-                sleep(pause(' ', base));
+                sleep(pause(' ', base, think));
             }
         }
         kb.tap(c)?;
-        sleep(pause(c, base));
+        sleep(pause(c, base, think));
+        for (i, (&(every, length), timer)) in rests.iter().zip(&mut timers).enumerate() {
+            if c != '\n' || every.1 == 0.0 || timer.0.elapsed().as_secs_f64() < timer.1 {
+                continue;
+            }
+            // only the plain break browses
+            let url = o.browse.as_ref().filter(|_| i == 0);
+            if let Some(url) = url {
+                let browser =
+                    std::env::var("HANDTYPE_BROWSER").unwrap_or_else(|_| "xdg-open".into());
+                Command::new(browser)
+                    .arg(url)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+            }
+            let kind = ["break", "pee", "eat", "off"][i];
+            let secs = pick(length);
+            tell(o, &format!("{kind} rest, back in about {:.0}s", secs));
+            kb.idle(secs)?;
+            kb.focus()?;
+            tell(o, "back, typing again");
+            *timer = (Instant::now(), pick(every));
+        }
+        if c == '\n' {
+            (base, typos, think) = roll();
+        }
     }
     sleep(300);
     kb.ctrl('s')?;
@@ -121,14 +261,33 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let (mut file, mut wpm, mut typos, mut replace) = (None, 70.0_f64, 2.0_f64, false);
+    let (mut file, mut replace, mut dry) = (None, false, false);
+    let mut o = Opts {
+        wpm: (35.0, 55.0),
+        typos: (1.0, 3.0),
+        think: (4.0, 8.0),
+        break_every: (0.0, 0.0),
+        break_for: (10.0, 30.0),
+        browse: None,
+        thread: None,
+        away: [((0.0, 0.0), (0.0, 0.0)); 3],
+    };
     let mut window = String::new();
     let mut list = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--wpm" => wpm = args.next().ok_or(USAGE)?.parse()?,
-            "--typos" => typos = args.next().ok_or(USAGE)?.parse()?,
+            "--wpm" => o.wpm = range(&args.next().ok_or(USAGE)?, 0.2)?,
+            "--typos" => o.typos = range(&args.next().ok_or(USAGE)?, 0.0)?,
+            "--think" => o.think = range(&args.next().ok_or(USAGE)?, 0.0)?,
+            "--break-every" => o.break_every = range(&args.next().ok_or(USAGE)?, 0.5)?,
+            "--break-for" => o.break_for = range(&args.next().ok_or(USAGE)?, 0.5)?,
+            "--browse" => o.browse = Some(args.next().ok_or(USAGE)?),
+            "--pee" => o.away[0] = away(&args.next().ok_or(USAGE)?, (2.0, 5.0))?,
+            "--eat" => o.away[1] = away(&args.next().ok_or(USAGE)?, (20.0, 40.0))?,
+            "--off" => o.away[2] = away(&args.next().ok_or(USAGE)?, (45.0, 90.0))?,
+            "--thread" => o.thread = Some(args.next().ok_or(USAGE)?),
+            "--estimate" => dry = true,
             "--replace" => replace = true,
             "--window" => window = args.next().ok_or(USAGE)?,
             "--list" => list = true,
@@ -154,9 +313,24 @@ fn run() -> Result<(), Box<dyn Error>> {
     if text.is_empty() {
         return Err(USAGE.into());
     }
-    validate_settings(wpm, typos)?;
+    validate_settings(&o)?;
+    if dry {
+        println!("about {:.0}s", estimate(&text, &o));
+        return Ok(());
+    }
 
-    let path = Path::new(&file);
+    session(&file, &text, window, replace, &o)
+        .inspect_err(|e| tell(&o, &format!("failed on {file}: {e}")))
+}
+
+fn session(
+    file: &str,
+    text: &str,
+    window: String,
+    replace: bool,
+    o: &Opts,
+) -> Result<(), Box<dyn Error>> {
+    let path = Path::new(file);
     let create_file = match fs::metadata(path) {
         Ok(metadata) if !metadata.is_file() => {
             return Err("target is not a regular file".into());
@@ -181,7 +355,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 
     let zed = std::env::var("HANDTYPE_ZED").unwrap_or_else(|_| "zed".into());
-    Command::new(zed).arg(path).status()?;
+    if !Command::new(zed).arg(path).status()?.success() {
+        return Err("zed failed to open the file".into());
+    }
     sleep(1200);
     kb.file = path
         .file_name()
@@ -190,7 +366,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         .into_owned();
     kb.focus()?;
 
-    type_text(&mut kb, &text, wpm, typos).map_err(|e| {
+    tell(o, &format!("typing {file}"));
+    type_text(&mut kb, text, o).map_err(|e| {
         format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving")
     })?;
 
@@ -202,18 +379,52 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
     println!("typed and verified {file}");
+    tell(o, &format!("done, typed and verified {file}"));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_settings;
+    use super::{away, range, validate_settings, Opts};
+
+    #[test]
+    fn parses_away_minutes() {
+        assert_eq!(
+            away("40-60:2", (9.0, 9.0)),
+            Ok(((2400.0, 3600.0), (60.0, 180.0)))
+        );
+        assert_eq!(
+            away("10-20", (2.0, 5.0)),
+            Ok(((600.0, 1200.0), (120.0, 300.0)))
+        );
+    }
+
+    #[test]
+    fn parses_ranges() {
+        assert_eq!(range("40-60", 0.2), Ok((40.0, 60.0)));
+        assert_eq!(range("50", 0.5), Ok((25.0, 75.0)));
+        assert!(range("-1", 0.0).is_ok_and(|r| r.0 < 0.0));
+        assert!(range("a-b", 0.0).is_err());
+    }
+
+    fn check(wpm: f64, typos: f64) -> Result<(), &'static str> {
+        validate_settings(&Opts {
+            wpm: (wpm, wpm),
+            typos: (typos, typos),
+            think: (6.0, 6.0),
+            break_every: (0.0, 0.0),
+            break_for: (20.0, 20.0),
+            browse: None,
+            thread: None,
+            away: [((0.0, 0.0), (0.0, 0.0)); 3],
+        })
+    }
 
     #[test]
     fn accepts_valid_settings() {
-        assert!(validate_settings(70.0, 2.0).is_ok());
-        assert!(validate_settings(1.0, 0.0).is_ok());
-        assert!(validate_settings(300.0, 100.0).is_ok());
+        assert!(check(70.0, 2.0).is_ok());
+        assert!(check(1.0, 0.0).is_ok());
+        assert!(check(300.0, 100.0).is_ok());
     }
 
     #[test]
@@ -226,17 +437,14 @@ mod tests {
             f64::INFINITY,
             f64::NEG_INFINITY,
         ] {
-            assert!(validate_settings(wpm, 2.0).is_err(), "accepted WPM {wpm}");
+            assert!(check(wpm, 2.0).is_err(), "accepted WPM {wpm}");
         }
     }
 
     #[test]
     fn rejects_invalid_typo_percentages() {
         for typos in [-0.1, 100.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(
-                validate_settings(70.0, typos).is_err(),
-                "accepted typos {typos}"
-            );
+            assert!(check(70.0, typos).is_err(), "accepted typos {typos}");
         }
     }
 }
