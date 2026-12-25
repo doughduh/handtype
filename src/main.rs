@@ -1,3 +1,4 @@
+mod bar;
 mod kbd;
 
 use std::{
@@ -24,7 +25,7 @@ USAGE
 OPTIONS
   N is a number or a range like 40-60. One number still varies wpm and breaks.
   --replace       retype a file that already has content
-  --edit          stdin is old text, a line with =====, new text
+  --edit          stdin is old text, a line with =====, new text; types only what changed
   --window TEXT   use the Zed window with TEXT in its title
   --wpm N         typing speed, changes every line and word (default 35-55)
   --typos N       percent chance of a corrected typo (default 1-3, 0 disables)
@@ -32,11 +33,12 @@ OPTIONS
   --save-every S  save the file about every S seconds, between lines (default 0, off)
   --break-every S rest about every S seconds, between lines (default 0, off)
   --break-for S   rest length in seconds, about (default 10-30)
-  --browse URL    open URL in the browser during each rest (needs --break-every)
+  --browse URL    open URL and switch to the browser each rest (needs --break-every)
   --pee E[:L]     pee rest every E minutes for L minutes (L default 2-5)
   --eat E[:L]     meal rest, same form (L default 20-40)
   --off E[:L]     long time away, same form (L default 45-90)
-  --thread ID     ask and message this T3 Code thread mid-run, and on done or error
+  --thread ID     ask and message this T3 Code thread mid-run, and on done or error;
+                  switches to the browser when done
   --chatty        with --thread, also message on start, rest and return, waiting for the reply
   --stream        ask the thread for the next lines when typed text runs out (needs --thread)
   --trust         press Return once on Zed's trust dialog if the file is not showing
@@ -191,6 +193,21 @@ fn apply(file: &str, edit: &str) -> Result<String, Box<dyn Error>> {
     Ok(file.replacen(old, new.strip_suffix('\n').unwrap_or(new), 1))
 }
 
+/// First changed line (1-based), how many old lines go, and the text to type there
+fn changed(old: &str, new: &str) -> (usize, usize, String) {
+    let old: Vec<_> = old.split_inclusive('\n').collect();
+    let new: Vec<_> = new.split_inclusive('\n').collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let text = new[head..new.len() - tail].concat();
+    (head + 1, old.len() - head - tail, text)
+}
+
 fn validate_settings(o: &Opts) -> Result<(), &'static str> {
     let within = |(lo, hi): Range, max: f64| 0.0 <= lo && lo <= hi && hi <= max;
     let (slow, fast) = o.wpm;
@@ -225,19 +242,37 @@ fn validate_settings(o: &Opts) -> Result<(), &'static str> {
 /// A failed message is only a warning, typing goes on.
 /// stages only this file, skips when nothing changed
 fn commit(path: &Path, msg: &str) -> Result<(), Box<dyn Error>> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let name = path.file_name().ok_or(USAGE)?;
-    let git = |args: &[&std::ffi::OsStr]| Command::new("git").arg("-C").arg(dir).args(args).output();
+    let git =
+        |args: &[&std::ffi::OsStr]| Command::new("git").arg("-C").arg(dir).args(args).output();
     let os = |s: &'static str| std::ffi::OsStr::new(s);
     if !git(&[os("add"), os("--"), name])?.status.success() {
         return Err("git add failed".into());
     }
-    if git(&[os("diff"), os("--cached"), os("--quiet"), os("--"), name])?.status.success() {
+    if git(&[os("diff"), os("--cached"), os("--quiet"), os("--"), name])?
+        .status
+        .success()
+    {
         return Ok(());
     }
-    let out = git(&[os("commit"), os("-q"), os("-m"), msg.as_ref(), os("--"), name])?;
+    let out = git(&[
+        os("commit"),
+        os("-q"),
+        os("-m"),
+        msg.as_ref(),
+        os("--"),
+        name,
+    ])?;
     if !out.status.success() {
-        return Err(format!("git commit failed: {}", String::from_utf8_lossy(&out.stderr)).into());
+        return Err(format!(
+            "git commit failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
     }
     Ok(())
 }
@@ -295,19 +330,24 @@ fn number(reply: &str, (lo, hi): Range) -> Option<f64> {
 
 fn choose(o: &Opts, what: &str, range: Range) -> Option<f64> {
     let (lo, hi) = range;
-    let reply = ask(o, &format!("{what} ({lo:.0}-{hi:.0}): reply with only a number"))?;
+    let reply = ask(
+        o,
+        &format!("{what} ({lo:.0}-{hi:.0}): reply with only a number"),
+    )?;
     number(&reply, range)
 }
 
 fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), Box<dyn Error>> {
-    kb.ctrl('a')?;
-    kb.tap('\u{8}')?;
     let file = kb.file.clone();
 
     // ms per char at 5 chars per word
     let roll = || {
-        let wpm = choose(o, "typing speed in words per minute for the next line", o.wpm)
-            .unwrap_or_else(|| pick(o.wpm));
+        let wpm = choose(
+            o,
+            "typing speed in words per minute for the next line",
+            o.wpm,
+        )
+        .unwrap_or_else(|| pick(o.wpm));
         (12000.0 / wpm, pick(o.typos), pick(o.think))
     };
     let (mut base, mut typos, mut think) = roll();
@@ -350,6 +390,8 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .spawn()?;
+                    sleep(1500);
+                    kb.browser()?;
                 }
                 let kind = ["break", "pee", "eat", "off"][i];
                 let secs = choose(o, &format!("{kind} rest length in seconds"), length)
@@ -357,8 +399,10 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
                 if o.chatty {
                     say(o, &format!("{kind} rest, back in about {secs:.0}s"));
                 }
+                kb.status(&format!("{kind} rest, about {secs:.0}s"));
                 kb.idle(secs)?;
                 kb.focus()?;
+                kb.status(&format!("typing {file}"));
                 if o.chatty {
                     say(o, "back, typing again");
                 }
@@ -382,8 +426,7 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
         } else {
             format!("next chunk for {file} after:\n{tail}\nreply with only the next raw lines, with newlines, no code fence, or done if the file is complete")
         };
-        let reply = ask(o, &prompt)
-            .ok_or("could not ask the thread for the next chunk")?;
+        let reply = ask(o, &prompt).ok_or("could not ask the thread for the next chunk")?;
         if reply.trim().eq_ignore_ascii_case("done") {
             break;
         }
@@ -490,28 +533,38 @@ fn run() -> Result<(), Box<dyn Error>> {
     if text.is_empty() && !o.stream {
         return Err(USAGE.into());
     }
+    let mut before = None;
     if edit {
         if o.stream {
             return Err("--stream cannot be used with --edit".into());
         }
-        text = fs::read_to_string(&file)
+        (before, text) = fs::read_to_string(&file)
             .map_err(Into::into)
-            .and_then(|old| apply(&old.replace("\r\n", "\n"), &text))
+            .and_then(|old| {
+                let old = old.replace("\r\n", "\n");
+                let new = apply(&old, &text)?;
+                // without a final newline the whole file is retyped
+                Ok::<_, Box<dyn Error>>((Some(old).filter(|o| o.ends_with('\n')), new))
+            })
             .inspect_err(|e| tell(&o, &format!("failed on {file}: {e}")))?;
         replace = true;
     }
     if dry {
-        println!("about {:.0}s", estimate(&text, &o));
+        let typing = before
+            .as_ref()
+            .map_or_else(|| text.clone(), |old| changed(old, &text).2);
+        println!("about {:.0}s", estimate(&typing, &o));
         return Ok(());
     }
 
-    session(&file, &mut text, window, replace, &o)
+    session(&file, &mut text, before, window, replace, &o)
         .inspect_err(|e| tell(&o, &format!("failed on {file}: {e}")))
 }
 
 fn session(
     file: &str,
     text: &mut String,
+    before: Option<String>,
     window: String,
     replace: bool,
     o: &Opts,
@@ -532,6 +585,8 @@ fn session(
     let mut chars: BTreeSet<char> = text.chars().collect();
     chars.extend('a'..='z');
     chars.extend('A'..='Z');
+    chars.extend('0'..='9');
+    chars.insert('\n');
     chars.extend(['\u{1b}', '\u{f704}']);
     if o.stream {
         chars.extend(' '..='~');
@@ -565,13 +620,36 @@ fn session(
         kb.focus()?;
     }
 
+    kb.status(&format!("typing {}", kb.file.clone()));
+
     // closes completions, palette or search left open
     kb.tap('\u{1b}')?;
 
     if o.chatty {
         say(o, &format!("typing {file}"));
     }
-    type_text(&mut kb, text, o).map_err(|e| {
+    let typed = match &before {
+        Some(old) => {
+            let (line, gone, mut new) = changed(old, text);
+            kb.ctrl('g')?;
+            sleep(400);
+            for c in format!("{line}\n").chars() {
+                kb.tap(c)?;
+                sleep(120);
+            }
+            for _ in 0..gone {
+                kb.ctrl_shift('k')?;
+                sleep(150);
+            }
+            type_text(&mut kb, &mut new, o)
+        }
+        None => {
+            kb.ctrl('a')?;
+            kb.tap('\u{8}')?;
+            type_text(&mut kb, text, o)
+        }
+    };
+    typed.map_err(|e| {
         format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving")
     })?;
 
@@ -584,23 +662,43 @@ fn session(
     }
     println!("typed and verified {file}");
     if let Some(cmd) = &o.check {
+        kb.status(&format!("checking: {cmd}"));
         if !Command::new("sh").args(["-c", cmd]).status()?.success() {
             return Err(format!("check failed: {cmd}").into());
         }
     }
     if let Some(cmd) = &o.run {
+        kb.status(&format!("running: {cmd}"));
         terminal(&mut kb, cmd)?;
     }
     if let Some(msg) = &o.commit {
+        kb.status("committing");
         commit(path, msg)?;
     }
     tell(o, &format!("done, typed and verified {file}"));
+    kb.status(&format!("done {file}"));
+    sleep(2000);
+    // T3 Code is read in the browser
+    if o.thread.is_some() {
+        kb.browser()?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{apply, away, number, range, validate_settings, Opts};
+    use super::{apply, away, changed, number, range, validate_settings, Opts};
+
+    #[test]
+    fn changed_lines() {
+        assert_eq!(
+            changed("a\nb\nc\n", "a\nx\ny\nc\n"),
+            (2, 1, "x\ny\n".into())
+        );
+        assert_eq!(changed("a\nb\nc\n", "a\nc\n"), (2, 1, "".into()));
+        assert_eq!(changed("a\nb\n", "a\nb\nc\n"), (3, 0, "c\n".into()));
+        assert_eq!(changed("a\nb\n", "a\nx\n"), (2, 1, "x\n".into()));
+    }
 
     #[test]
     fn applies_one_edit() {
@@ -640,11 +738,11 @@ mod tests {
             browse: None,
             thread: None,
             chatty: false,
-        commit: None,
-        trust: false,
-        run: None,
-        check: None,
-        stream: false,
+            commit: None,
+            trust: false,
+            run: None,
+            check: None,
+            stream: false,
             away: [((0.0, 0.0), (0.0, 0.0)); 3],
         })
     }

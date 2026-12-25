@@ -28,6 +28,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
 };
 
 const CTRL: char = '\u{11}';
+const SHIFT: char = '\u{12}';
 
 #[derive(Default)]
 struct Window {
@@ -59,6 +60,7 @@ pub struct Keyboard {
     title: String,
     /// Name of the target file; the focused window must be showing it
     pub file: String,
+    bar: Option<crate::bar::Bar>,
     codes: HashMap<char, u32>,
     start: Instant,
 }
@@ -78,8 +80,12 @@ impl Keyboard {
         let vk = manager.create_virtual_keyboard(&seat, &qh, ());
 
         // One key per distinct character, so any layout and Unicode work.
-        let mut all = vec![CTRL, '\u{8}'];
-        all.extend(chars.into_iter().filter(|&c| c != CTRL && c != '\u{8}'));
+        let mut all = vec![CTRL, SHIFT, '\u{8}'];
+        all.extend(
+            chars
+                .into_iter()
+                .filter(|&c| c != CTRL && c != SHIFT && c != '\u{8}'),
+        );
         if all.len() > 247 {
             return Err("too many distinct characters (max 247)".into());
         }
@@ -88,6 +94,7 @@ impl Keyboard {
             let code = i as u32 + 1;
             let sym = match c {
                 CTRL => "Control_L".into(),
+                SHIFT => "Shift_L".into(),
                 '\u{8}' => "BackSpace".into(),
                 '\n' => "Return".into(),
                 '\t' => "Tab".into(),
@@ -99,7 +106,7 @@ impl Keyboard {
             symbols += &format!("key <K{code}> {{ [ {sym} ] }};\n");
             codes.insert(c, code);
         }
-        symbols += "modifier_map Control { <K1> };\n";
+        symbols += "modifier_map Control { <K1> };\nmodifier_map Shift { <K2> };\n";
         let map = format!("xkb_keymap {{\nxkb_keycodes {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types {{ include \"complete\" }};\nxkb_compat {{ include \"complete\" }};\nxkb_symbols {{\n{symbols}}};\n}};\n\0");
         let tmp = format!(
             "{}/handtype-{}",
@@ -124,9 +131,43 @@ impl Keyboard {
             seat,
             title,
             file: String::new(),
+            bar: crate::bar::Bar::new().ok(),
             codes,
             start: Instant::now(),
         })
+    }
+
+    pub fn status(&mut self, text: &str) {
+        // the bar is only a readout, typing goes on without it
+        if let Some(bar) = &mut self.bar {
+            if bar.show(text).is_err() {
+                self.bar = None;
+            }
+        }
+    }
+
+    /// Raise the default browser's window
+    pub fn browser(&mut self) -> Result<(), Box<dyn Error>> {
+        let out = std::process::Command::new("xdg-settings")
+            .args(["get", "default-web-browser"])
+            .output()?;
+        let name = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_end_matches(".desktop")
+            .to_lowercase();
+        self.queue.roundtrip(&mut self.state)?;
+        let window = self
+            .state
+            .0
+            .values()
+            .find(|w| !name.is_empty() && w.app_id.to_lowercase().contains(&name));
+        if let Some(handle) = window.and_then(|w| w.handle.as_ref()) {
+            handle.activate(&self.seat);
+            self.queue.roundtrip(&mut self.state)?;
+        } else {
+            eprintln!("warning: no open window for the default browser");
+        }
+        Ok(())
     }
 
     /// Titles of the open Zed windows.
@@ -234,25 +275,45 @@ impl Keyboard {
 
     /// Return in the focused Zed window, for the trust dialog; skips the target file check
     pub fn dismiss(&mut self) -> Result<(), Box<dyn Error>> {
-        if !self.state.0.values().any(|w| w.active && w.matches(&self.title)) {
+        if !self
+            .state
+            .0
+            .values()
+            .any(|w| w.active && w.matches(&self.title))
+        {
             return Err("focused window is not Zed: stopped".into());
         }
         let code = self.codes[&'\n'];
-        self.vk.key(self.start.elapsed().as_millis() as u32, code, 1);
+        self.vk
+            .key(self.start.elapsed().as_millis() as u32, code, 1);
         self.queue.flush()?;
         thread::sleep(Duration::from_millis(fastrand::u64(15..45)));
-        self.vk.key(self.start.elapsed().as_millis() as u32, code, 0);
+        self.vk
+            .key(self.start.elapsed().as_millis() as u32, code, 0);
         self.queue.roundtrip(&mut self.state)?;
         Ok(())
     }
 
     pub fn ctrl(&mut self, c: char) -> Result<(), Box<dyn Error>> {
-        // some compositors ignore modifiers() and need the key held
-        let key = self.codes[&CTRL];
-        self.vk.key(self.start.elapsed().as_millis() as u32, key, 1);
-        self.vk.modifiers(4, 0, 0, 0);
+        self.chord(&[CTRL], 4, c)
+    }
+
+    pub fn ctrl_shift(&mut self, c: char) -> Result<(), Box<dyn Error>> {
+        self.chord(&[CTRL, SHIFT], 5, c)
+    }
+
+    fn chord(&mut self, held: &[char], mask: u32, c: char) -> Result<(), Box<dyn Error>> {
+        // some compositors ignore modifiers() and need the keys held
+        for m in held {
+            self.vk
+                .key(self.start.elapsed().as_millis() as u32, self.codes[m], 1);
+        }
+        self.vk.modifiers(mask, 0, 0, 0);
         let result = self.tap(c);
-        self.vk.key(self.start.elapsed().as_millis() as u32, key, 0);
+        for m in held {
+            self.vk
+                .key(self.start.elapsed().as_millis() as u32, self.codes[m], 0);
+        }
         self.vk.modifiers(0, 0, 0, 0);
         self.queue.roundtrip(&mut self.state)?;
         result
