@@ -25,6 +25,15 @@ If Vim mode is on, turn it off.
 
     To change a file, add --edit and send: old text, a line with =====, new text.
 
+    Before typing, read the code once and fix it:
+    - plain names, simple structure, one style across the file
+    - basic constructs only: simple loops and ifs, no clever one-liners, no advanced features or heavy abstraction
+    - no comments that restate the code, no banners, no unused helpers or options
+    - nothing the task did not ask for
+
+    Commit only when asked. Add --commit "short lowercase message" on the last file of a finished piece of work.
+    One commit per piece of work, not per edit. Never commit generated files, lockfiles or unrelated changes.
+
 ## Options
     --wpm 35-55   typing speed, number or range, changes every line
     --window TEXT focus and type only in the Zed window with TEXT in its title

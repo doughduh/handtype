@@ -27,19 +27,6 @@ Do not use edit tools to create or rewrite files.
 Old text must match once. Keep it as short as that allows.
 Use `--replace` with the whole file only when most of it changes.
 
-## Before typing
-
-Read the code once and fix it before it goes in:
-- plain names, simple structure, one style across the file
-- basic constructs only: simple loops and ifs, no clever one-liners, no advanced features or heavy abstraction
-- no comments that restate the code, no banners, no unused helpers or options
-- nothing the task did not ask for
-
-## Commits
-
-Only when the user asks. Add `--commit "short lowercase message"` on the last file of a finished piece of work.
-One commit per piece of work, not per edit. Never commit generated files, lockfiles or unrelated changes.
-
 ## Rules
 
 - Quote the marker (`'END'`) and pick one that is not a line in the content.
