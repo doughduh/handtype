@@ -24,6 +24,7 @@ USAGE
 OPTIONS
   N is a number or a range like 40-60. One number still varies wpm and breaks.
   --replace       retype a file that already has content
+  --edit          stdin is old text, a line with =====, new text
   --window TEXT   use the Zed window with TEXT in its title
   --wpm N         typing speed, changes every line (default 35-55)
   --typos N       percent chance of a corrected typo (default 1-3, 0 disables)
@@ -34,13 +35,14 @@ OPTIONS
   --pee E[:L]     pee rest every E minutes for L minutes (L default 2-5)
   --eat E[:L]     meal rest, same form (L default 20-40)
   --off E[:L]     long time away, same form (L default 45-90)
-  --thread ID     message this T3 Code thread on start, rest, return, done, error
+  --thread ID     message this T3 Code thread on done or error
+  --chatty        with --thread, also message on start, rest and return
   --estimate      print the rough typing time and exit
   --list          print the open Zed window titles
   -h, --help      show this help
 
 RULES FOR AGENTS
-  Send the whole file, not a diff or a part of it.
+  Send the whole file for a new file, --edit for a change.
   Quote the marker ('END') so the shell leaves the code unchanged.
   Pick a marker that is not a line in the content.
   Run one at a time, with a timeout longer than the typing time
@@ -147,6 +149,7 @@ struct Opts {
     break_for: Range,
     browse: Option<String>,
     thread: Option<String>,
+    chatty: bool,
     /// pee, eat, off: (every, length) in seconds
     away: [(Range, Range); 3],
 }
@@ -159,6 +162,18 @@ fn away(s: &str, length: Range) -> Result<(Range, Range), std::num::ParseFloatEr
     };
     let secs = |(lo, hi): Range| (lo * 60.0, hi * 60.0);
     Ok((secs(range(every, 0.5)?), secs(length)))
+}
+
+/// Swaps the one match of the text above `=====` for the text below it.
+fn apply(file: &str, edit: &str) -> Result<String, Box<dyn Error>> {
+    let (old, new) = edit
+        .split_once("\n=====\n")
+        .ok_or("--edit needs old text, a ===== line, new text")?;
+    let found = file.matches(old).count();
+    if old.is_empty() || found != 1 {
+        return Err(format!("old text must match once, matched {found} times").into());
+    }
+    Ok(file.replacen(old, new.strip_suffix('\n').unwrap_or(new), 1))
 }
 
 fn validate_settings(o: &Opts) -> Result<(), &'static str> {
@@ -237,10 +252,14 @@ fn type_text(kb: &mut kbd::Keyboard, text: &str, o: &Opts) -> Result<(), Box<dyn
             }
             let kind = ["break", "pee", "eat", "off"][i];
             let secs = pick(length);
-            tell(o, &format!("{kind} rest, back in about {:.0}s", secs));
+            if o.chatty {
+                tell(o, &format!("{kind} rest, back in about {secs:.0}s"));
+            }
             kb.idle(secs)?;
             kb.focus()?;
-            tell(o, "back, typing again");
+            if o.chatty {
+                tell(o, "back, typing again");
+            }
             *timer = (Instant::now(), pick(every));
         }
         if c == '\n' {
@@ -261,7 +280,7 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let (mut file, mut replace, mut dry) = (None, false, false);
+    let (mut file, mut replace, mut dry, mut edit) = (None, false, false, false);
     let mut o = Opts {
         wpm: (35.0, 55.0),
         typos: (1.0, 3.0),
@@ -270,6 +289,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         break_for: (10.0, 30.0),
         browse: None,
         thread: None,
+        chatty: false,
         away: [((0.0, 0.0), (0.0, 0.0)); 3],
     };
     let mut window = String::new();
@@ -289,6 +309,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--thread" => o.thread = Some(args.next().ok_or(USAGE)?),
             "--estimate" => dry = true,
             "--replace" => replace = true,
+            "--edit" => edit = true,
+            "--chatty" => o.chatty = true,
             "--window" => window = args.next().ok_or(USAGE)?,
             "--list" => list = true,
             "-h" | "--help" => {
@@ -309,11 +331,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     let file = file.ok_or(USAGE)?;
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
-    let text = text.replace("\r\n", "\n");
+    let mut text = text.replace("\r\n", "\n");
     if text.is_empty() {
         return Err(USAGE.into());
     }
     validate_settings(&o)?;
+    if edit {
+        text = fs::read_to_string(&file)
+            .map_err(Into::into)
+            .and_then(|old| apply(&old.replace("\r\n", "\n"), &text))
+            .inspect_err(|e| tell(&o, &format!("failed on {file}: {e}")))?;
+        replace = true;
+    }
     if dry {
         println!("about {:.0}s", estimate(&text, &o));
         return Ok(());
@@ -366,7 +395,9 @@ fn session(
         .into_owned();
     kb.focus()?;
 
-    tell(o, &format!("typing {file}"));
+    if o.chatty {
+        tell(o, &format!("typing {file}"));
+    }
     type_text(&mut kb, text, o).map_err(|e| {
         format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving")
     })?;
@@ -385,7 +416,14 @@ fn session(
 
 #[cfg(test)]
 mod tests {
-    use super::{away, range, validate_settings, Opts};
+    use super::{apply, away, range, validate_settings, Opts};
+
+    #[test]
+    fn applies_one_edit() {
+        assert_eq!(apply("a\nb\nc\n", "b\n=====\nx\n").unwrap(), "a\nx\nc\n");
+        assert!(apply("b b", "b\n=====\nx").is_err());
+        assert!(apply("a", "z\n=====\nx").is_err());
+    }
 
     #[test]
     fn parses_away_minutes() {
@@ -416,6 +454,7 @@ mod tests {
             break_for: (20.0, 20.0),
             browse: None,
             thread: None,
+            chatty: false,
             away: [((0.0, 0.0), (0.0, 0.0)); 3],
         })
     }

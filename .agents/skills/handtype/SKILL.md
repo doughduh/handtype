@@ -9,18 +9,26 @@ Do not use edit tools to create or rewrite files.
 
 ## Type a file
 
-1. Get your thread id: `t3 thread list`.
+1. Get your thread id once: `t3 thread list`. Reuse it.
 2. Run in the background, then end your turn:
 
        setsid -f handtype path/to/file --thread ID <<'END'
        ...full file content...
        END
 
-Add `--replace` if the file is not empty.
+## Change a file
+
+       setsid -f handtype path/to/file --edit --thread ID <<'END'
+       exact old lines
+       =====
+       new lines
+       END
+
+Old text must match once. Keep it as short as that allows.
+Use `--replace` with the whole file only when most of it changes.
 
 ## Rules
 
-- Send the whole file, never a diff or a part.
 - Quote the marker (`'END'`) and pick one that is not a line in the content.
 - One file at a time. Start the next only after `done`.
 - Do not touch Zed or the file while typing runs.
@@ -28,8 +36,15 @@ Add `--replace` if the file is not empty.
 
 ## Messages
 
-Messages start with `handtype:` (typing, rest, back, done, failed).
-Reply in one short line, worded differently each time.
+Messages start with `handtype:` (done, failed).
+Reply in a few words, worded differently each time.
+
+## Save tokens
+
+- Do not reread a file after `done`: handtype already verified it.
+- Do not poll or wait. End the turn and let the message wake you.
+- Do not run `handtype --help` unless an option is needed.
+- Do not add `--chatty` unless asked.
 
 ## Options
 

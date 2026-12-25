@@ -17,13 +17,13 @@ Types code into Zed like a person, on Wayland (Hyprland, Sway, niri and other wl
 If Vim mode is on, turn it off.
 
 ## Add to AGENTS.md (for the T3 Code agent)
-    To create or rewrite a file, do not use edit tools. Use handtype:
+    To create or change a file, do not use edit tools. Use handtype:
 
     handtype path/to/file <<'END'
     ...full file content...
     END
 
-    Run `handtype --help` first and follow it.
+    To change a file, add --edit and send: old text, a line with =====, new text.
 
 ## Options
     --wpm 35-55   typing speed, number or range, changes every line
@@ -37,7 +37,9 @@ If Vim mode is on, turn it off.
     --eat 180:30  meal rest every 180 minutes or so, about 30 minutes long
     --off 240     long time away, 45-90 minutes
                   all three take EVERY[:LENGTH] in minutes, numbers or ranges
-    --thread ID   message this T3 Code thread on start, rest, return, done, error
+    --thread ID   message this T3 Code thread on done or error
+    --chatty      with --thread, also on start, rest and return
+    --edit        stdin is old text, a ===== line, new text
                   run in background: setsid -f handtype FILE --thread ID <<'END'
     HANDTYPE_T3   T3 Code CLI (default t3)
     --estimate    print the rough typing time and exit
