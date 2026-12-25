@@ -33,3 +33,4 @@ Other flags, use when the job needs them:
 
 Follow every rule in this file strictly.
 - Umm add thinking delays too the code section that u think would require thiking u need to add thinking delay there too
+-Before all that before editing any file ask the user to add the line sync_ai_disabled = true to ~/.wakatime.cfg

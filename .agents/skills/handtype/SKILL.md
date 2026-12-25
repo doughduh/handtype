@@ -54,3 +54,7 @@ Messages start with `handtype:`. Reply as asked:
 ## Options
 
 See `.agents/AGENTS.md` for the flags and what to vary each run.
+
+## Before every run
+- Ask the user to turn WakaTime/Hackatime off in that Zed and terminal, so typed code is never logged as their time.
+- Do not run until they confirm. `sync_ai_disabled` does not count, it only stops AI detection.
