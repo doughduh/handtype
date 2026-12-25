@@ -37,6 +37,7 @@ OPTIONS
   --off E[:L]     long time away, same form (L default 45-90)
   --thread ID     message this T3 Code thread on done or error
   --chatty        with --thread, also message on start, rest and return
+  --commit MSG    after the file is verified, commit only that file with MSG
   --estimate      print the rough typing time and exit
   --list          print the open Zed window titles
   -h, --help      show this help
@@ -150,6 +151,7 @@ struct Opts {
     browse: Option<String>,
     thread: Option<String>,
     chatty: bool,
+    commit: Option<String>,
     /// pee, eat, off: (every, length) in seconds
     away: [(Range, Range); 3],
 }
@@ -202,6 +204,25 @@ fn validate_settings(o: &Opts) -> Result<(), &'static str> {
 }
 
 /// A failed message is only a warning, typing goes on.
+/// stages only this file, skips when nothing changed
+fn commit(path: &Path, msg: &str) -> Result<(), Box<dyn Error>> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or(USAGE)?;
+    let git = |args: &[&std::ffi::OsStr]| Command::new("git").arg("-C").arg(dir).args(args).output();
+    let os = |s: &'static str| std::ffi::OsStr::new(s);
+    if !git(&[os("add"), os("--"), name])?.status.success() {
+        return Err("git add failed".into());
+    }
+    if git(&[os("diff"), os("--cached"), os("--quiet"), os("--"), name])?.status.success() {
+        return Ok(());
+    }
+    let out = git(&[os("commit"), os("-q"), os("-m"), msg.as_ref(), os("--"), name])?;
+    if !out.status.success() {
+        return Err(format!("git commit failed: {}", String::from_utf8_lossy(&out.stderr)).into());
+    }
+    Ok(())
+}
+
 fn tell(o: &Opts, message: &str) {
     let Some(thread) = &o.thread else { return };
     let t3 = std::env::var("HANDTYPE_T3").unwrap_or_else(|_| "t3".into());
@@ -290,6 +311,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         browse: None,
         thread: None,
         chatty: false,
+        commit: None,
         away: [((0.0, 0.0), (0.0, 0.0)); 3],
     };
     let mut window = String::new();
@@ -311,6 +333,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--replace" => replace = true,
             "--edit" => edit = true,
             "--chatty" => o.chatty = true,
+            "--commit" => o.commit = Some(args.next().ok_or(USAGE)?),
             "--window" => window = args.next().ok_or(USAGE)?,
             "--list" => list = true,
             "-h" | "--help" => {
@@ -410,6 +433,9 @@ fn session(
         );
     }
     println!("typed and verified {file}");
+    if let Some(msg) = &o.commit {
+        commit(path, msg)?;
+    }
     tell(o, &format!("done, typed and verified {file}"));
     Ok(())
 }
@@ -455,6 +481,7 @@ mod tests {
             browse: None,
             thread: None,
             chatty: false,
+        commit: None,
             away: [((0.0, 0.0), (0.0, 0.0)); 3],
         })
     }

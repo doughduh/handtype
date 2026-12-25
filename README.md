@@ -39,6 +39,7 @@ If Vim mode is on, turn it off.
                   all three take EVERY[:LENGTH] in minutes, numbers or ranges
     --thread ID   message this T3 Code thread on done or error
     --chatty      with --thread, also on start, rest and return
+    --commit MSG  after the file is verified, commit only that file; skips if nothing changed
     --edit        stdin is old text, a ===== line, new text
                   run in background: setsid -f handtype FILE --thread ID <<'END'
     HANDTYPE_T3   T3 Code CLI (default t3)
