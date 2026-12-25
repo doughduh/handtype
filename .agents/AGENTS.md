@@ -30,3 +30,5 @@ Other flags, use when the job needs them:
 - Always pass `--check` with the project's build, test or syntax command.
 - Only use `--commit` in a later run, after the file checks out.
 - Read the result. If it fails, say so and fix it with `--edit`.
+
+Follow every rule in this file strictly.
