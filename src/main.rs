@@ -26,7 +26,7 @@ OPTIONS
   --replace       retype a file that already has content
   --edit          stdin is old text, a line with =====, new text
   --window TEXT   use the Zed window with TEXT in its title
-  --wpm N         typing speed, changes every line (default 35-55)
+  --wpm N         typing speed, changes every line and word (default 35-55)
   --typos N       percent chance of a corrected typo (default 1-3, 0 disables)
   --think N       percent chance of a long pause after a line (default 4-8)
   --break-every S rest about every S seconds, between lines (default 0, off)
@@ -35,8 +35,9 @@ OPTIONS
   --pee E[:L]     pee rest every E minutes for L minutes (L default 2-5)
   --eat E[:L]     meal rest, same form (L default 20-40)
   --off E[:L]     long time away, same form (L default 45-90)
-  --thread ID     message this T3 Code thread on done or error
-  --chatty        with --thread, also message on start, rest and return
+  --thread ID     ask and message this T3 Code thread mid-run, and on done or error
+  --chatty        with --thread, also message on start, rest and return, waiting for the reply
+  --stream        ask the thread for the next lines when typed text runs out (needs --thread)
   --trust         press Return once on Zed's trust dialog if the file is not showing
   --check CMD     run CMD after verifying, a failure stops --run and --commit
   --run CMD       after the file is verified, type CMD into Zed's terminal
@@ -46,7 +47,7 @@ OPTIONS
   -h, --help      show this help
 
 RULES FOR AGENTS
-  Send the whole file for a new file, --edit for a change.
+  Send the whole file for a new file, or --stream to write it chunk by chunk.
   Quote the marker ('END') so the shell leaves the code unchanged.
   Pick a marker that is not a line in the content.
   Run one at a time, with a timeout longer than the typing time
@@ -59,7 +60,10 @@ T3 CODE
   Start in the background with your own thread id (t3 thread list),
   then end your turn:
     setsid -f handtype <file> --thread ID <<'END'
-  Each message starts a turn: react briefly, in your own way.
+  With --thread, handtype waits for the thread's reply to its questions:
+  numbers for line speed and rest length, raw next lines for --stream,
+  and a short reaction to chatty messages.
+  Each message starts a turn: answer as asked, in your own way.
   Start the next file only after "done".
 
 ZED SETTINGS
@@ -158,6 +162,7 @@ struct Opts {
     trust: bool,
     run: Option<String>,
     check: Option<String>,
+    stream: bool,
     /// pee, eat, off: (every, length) in seconds
     away: [(Range, Range); 3],
 }
@@ -206,6 +211,9 @@ fn validate_settings(o: &Opts) -> Result<(), &'static str> {
     {
         return Err("pee, eat and off times must be between 0 and 1440 minutes, low to high");
     }
+    if o.stream && o.thread.is_none() {
+        return Err("--stream needs --thread");
+    }
     Ok(())
 }
 
@@ -241,57 +249,134 @@ fn tell(o: &Opts, message: &str) {
     }
 }
 
-fn type_text(kb: &mut kbd::Keyboard, text: &str, o: &Opts) -> Result<(), Box<dyn Error>> {
+/// Ask the thread and wait for its reply; None when there is no thread or it fails.
+fn ask(o: &Opts, message: &str) -> Option<String> {
+    let thread = o.thread.as_ref()?;
+    let t3 = std::env::var("HANDTYPE_T3").unwrap_or_else(|_| "t3".into());
+    let out = Command::new(t3)
+        .args([
+            "thread",
+            "send",
+            "--wait",
+            "--json",
+            thread,
+            &format!("handtype: {message}"),
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let reply = json.get("reply")?.as_str()?.to_string();
+    (!reply.trim().is_empty()).then_some(reply)
+}
+
+/// Send a chatty message and wait for the reaction before going on.
+fn say(o: &Opts, message: &str) {
+    if o.thread.is_none() {
+        return;
+    }
+    if ask(o, message).is_none() {
+        eprintln!("warning: could not message the T3 thread");
+    }
+}
+
+fn number(reply: &str, (lo, hi): Range) -> Option<f64> {
+    let n: f64 = reply.split_whitespace().next()?.parse().ok()?;
+    n.is_finite().then(|| n.clamp(lo, hi))
+}
+
+fn choose(o: &Opts, what: &str, range: Range) -> Option<f64> {
+    let (lo, hi) = range;
+    let reply = ask(o, &format!("{what} ({lo:.0}-{hi:.0}): reply with only a number"))?;
+    number(&reply, range)
+}
+
+fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), Box<dyn Error>> {
     kb.ctrl('a')?;
     kb.tap('\u{8}')?;
+    let file = kb.file.clone();
 
     // ms per char at 5 chars per word
-    let roll = || (12000.0 / pick(o.wpm), pick(o.typos), pick(o.think));
+    let roll = || {
+        let wpm = choose(o, "typing speed in words per minute for the next line", o.wpm)
+            .unwrap_or_else(|| pick(o.wpm));
+        (12000.0 / wpm, pick(o.typos), pick(o.think))
+    };
     let (mut base, mut typos, mut think) = roll();
     let [pee, eat, off] = o.away;
     let rests = [(o.break_every, o.break_for), pee, eat, off];
     let mut timers = rests.map(|(every, _)| (Instant::now(), pick(every)));
-    for c in text.chars() {
-        if fastrand::f64() * 100.0 < typos {
-            if let Some(n) = neighbor(c) {
-                kb.tap(n)?;
-                sleep(pause(n, base, think) + 180);
-                kb.tap('\u{8}')?;
-                sleep(pause(' ', base, think));
+    let mut typed = 0;
+    loop {
+        for c in text[typed..].chars() {
+            if fastrand::f64() * 100.0 < typos {
+                if let Some(n) = neighbor(c) {
+                    kb.tap(n)?;
+                    sleep(pause(n, base, think) + 180);
+                    kb.tap('\u{8}')?;
+                    sleep(pause(' ', base, think));
+                }
             }
+            kb.tap(c)?;
+            sleep(pause(c, base, think));
+            for (i, (&(every, length), timer)) in rests.iter().zip(&mut timers).enumerate() {
+                if c != '\n' || every.1 == 0.0 || timer.0.elapsed().as_secs_f64() < timer.1 {
+                    continue;
+                }
+                // only the plain break browses
+                let url = o.browse.as_ref().filter(|_| i == 0);
+                if let Some(url) = url {
+                    let browser =
+                        std::env::var("HANDTYPE_BROWSER").unwrap_or_else(|_| "xdg-open".into());
+                    Command::new(browser)
+                        .arg(url)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()?;
+                }
+                let kind = ["break", "pee", "eat", "off"][i];
+                let secs = choose(o, &format!("{kind} rest length in seconds"), length)
+                    .unwrap_or_else(|| pick(length));
+                if o.chatty {
+                    say(o, &format!("{kind} rest, back in about {secs:.0}s"));
+                }
+                kb.idle(secs)?;
+                kb.focus()?;
+                if o.chatty {
+                    say(o, "back, typing again");
+                }
+                *timer = (Instant::now(), pick(every));
+            }
+            if c == ' ' {
+                base = (base + 12000.0 / pick(o.wpm)) / 2.0;
+            }
+            if c == '\n' {
+                (base, typos, think) = roll();
+            }
+            typed += c.len_utf8();
         }
-        kb.tap(c)?;
-        sleep(pause(c, base, think));
-        for (i, (&(every, length), timer)) in rests.iter().zip(&mut timers).enumerate() {
-            if c != '\n' || every.1 == 0.0 || timer.0.elapsed().as_secs_f64() < timer.1 {
-                continue;
-            }
-            // only the plain break browses
-            let url = o.browse.as_ref().filter(|_| i == 0);
-            if let Some(url) = url {
-                let browser =
-                    std::env::var("HANDTYPE_BROWSER").unwrap_or_else(|_| "xdg-open".into());
-                Command::new(browser)
-                    .arg(url)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()?;
-            }
-            let kind = ["break", "pee", "eat", "off"][i];
-            let secs = pick(length);
-            if o.chatty {
-                tell(o, &format!("{kind} rest, back in about {secs:.0}s"));
-            }
-            kb.idle(secs)?;
-            kb.focus()?;
-            if o.chatty {
-                tell(o, "back, typing again");
-            }
-            *timer = (Instant::now(), pick(every));
+        if !o.stream {
+            break;
         }
-        if c == '\n' {
-            (base, typos, think) = roll();
+        let skip = text.chars().count().saturating_sub(600);
+        let tail: String = text.chars().skip(skip).collect();
+        let prompt = if tail.is_empty() {
+            format!("next chunk for {file}: reply with only the next raw lines, with newlines, no code fence, or done if the file is complete")
+        } else {
+            format!("next chunk for {file} after:\n{tail}\nreply with only the next raw lines, with newlines, no code fence, or done if the file is complete")
+        };
+        let reply = ask(o, &prompt)
+            .ok_or("could not ask the thread for the next chunk")?;
+        if reply.trim().eq_ignore_ascii_case("done") {
+            break;
         }
+        if !text.is_empty() && !text.ends_with('\n') && !reply.starts_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&reply);
     }
     sleep(300);
     kb.ctrl('s')?;
@@ -337,6 +422,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         trust: false,
         run: None,
         check: None,
+        stream: false,
         away: [((0.0, 0.0), (0.0, 0.0)); 3],
     };
     let mut window = String::new();
@@ -362,6 +448,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--check" => o.check = Some(args.next().ok_or(USAGE)?),
             "--run" => o.run = Some(args.next().ok_or(USAGE)?),
             "--commit" => o.commit = Some(args.next().ok_or(USAGE)?),
+            "--stream" => o.stream = true,
             "--window" => window = args.next().ok_or(USAGE)?,
             "--list" => list = true,
             "-h" | "--help" => {
@@ -383,11 +470,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let mut text = text.replace("\r\n", "\n");
-    if text.is_empty() {
+    validate_settings(&o)?;
+    if text.is_empty() && !o.stream {
         return Err(USAGE.into());
     }
-    validate_settings(&o)?;
     if edit {
+        if o.stream {
+            return Err("--stream cannot be used with --edit".into());
+        }
         text = fs::read_to_string(&file)
             .map_err(Into::into)
             .and_then(|old| apply(&old.replace("\r\n", "\n"), &text))
@@ -399,13 +489,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    session(&file, &text, window, replace, &o)
+    session(&file, &mut text, window, replace, &o)
         .inspect_err(|e| tell(&o, &format!("failed on {file}: {e}")))
 }
 
 fn session(
     file: &str,
-    text: &str,
+    text: &mut String,
     window: String,
     replace: bool,
     o: &Opts,
@@ -427,6 +517,10 @@ fn session(
     chars.extend('a'..='z');
     chars.extend('A'..='Z');
     chars.extend(['\u{1b}', '\u{f704}']);
+    if o.stream {
+        chars.extend(' '..='~');
+        chars.extend(['\n', '\t']);
+    }
     if let Some(cmd) = &o.run {
         chars.extend(cmd.chars().chain("terminal panel: toggle focus\n".chars()));
     }
@@ -459,7 +553,7 @@ fn session(
     kb.tap('\u{1b}')?;
 
     if o.chatty {
-        tell(o, &format!("typing {file}"));
+        say(o, &format!("typing {file}"));
     }
     type_text(&mut kb, text, o).map_err(|e| {
         format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving")
@@ -490,7 +584,7 @@ fn session(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply, away, range, validate_settings, Opts};
+    use super::{apply, away, number, range, validate_settings, Opts};
 
     #[test]
     fn applies_one_edit() {
@@ -533,8 +627,17 @@ mod tests {
         trust: false,
         run: None,
         check: None,
+        stream: false,
             away: [((0.0, 0.0), (0.0, 0.0)); 3],
         })
+    }
+
+    #[test]
+    fn parses_choice_numbers() {
+        assert_eq!(number("42\n", (10.0, 60.0)), Some(42.0));
+        assert_eq!(number(" 99 wpm", (10.0, 60.0)), Some(60.0));
+        assert_eq!(number("nope", (10.0, 60.0)), None);
+        assert_eq!(number("NaN", (10.0, 60.0)), None);
     }
 
     #[test]

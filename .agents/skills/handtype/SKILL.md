@@ -10,11 +10,14 @@ Do not use edit tools to create or rewrite files.
 ## Type a file
 
 1. Get your thread id once: `t3 thread list`. Reuse it.
-2. Run in the background, then end your turn:
+2. Run in the background with `--stream`, then end your turn:
 
-       setsid -f handtype path/to/file --thread ID <<'END'
-       ...full file content...
+       setsid -f handtype path/to/file --stream --thread ID <<'END'
        END
+
+handtype asks for the next chunk when typed text runs out: reply with
+only the next raw lines (including newlines, no code fence), or `done`
+when the file is complete.
 
 ## Change a file
 
@@ -36,8 +39,10 @@ Use `--replace` with the whole file only when most of it changes.
 
 ## Messages
 
-Messages start with `handtype:` (done, failed).
-Reply in a few words, worded differently each time.
+Messages start with `handtype:`. Reply as asked:
+- Speed and rest questions: only a number.
+- Next chunk questions: only the next raw lines, or `done` at the end.
+- Chatty and done/failed messages: a few words, worded differently each time.
 
 ## Save tokens
 
@@ -48,4 +53,4 @@ Reply in a few words, worded differently each time.
 
 ## Options
 
-Speed, rests and browser flags: `handtype --help`. Use only the ones the user asks for.
+Speed, rests, `--stream` and browser flags: `handtype --help`. Use only the ones the user asks for.
