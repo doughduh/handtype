@@ -91,6 +91,8 @@ impl Keyboard {
                 '\u{8}' => "BackSpace".into(),
                 '\n' => "Return".into(),
                 '\t' => "Tab".into(),
+                '\u{1b}' => "Escape".into(),
+                '\u{f704}' => "F1".into(),
                 c => format!("U{:04X}", c as u32),
             };
             keycodes += &format!("<K{code}> = {};\n", code + 8);
@@ -217,6 +219,29 @@ impl Keyboard {
         thread::sleep(Duration::from_millis(fastrand::u64(15..45)));
         self.vk
             .key(self.start.elapsed().as_millis() as u32, code, 0);
+        self.queue.roundtrip(&mut self.state)?;
+        Ok(())
+    }
+
+    pub fn showing(&mut self) -> Result<bool, Box<dyn Error>> {
+        self.queue.roundtrip(&mut self.state)?;
+        Ok(self
+            .state
+            .0
+            .values()
+            .any(|w| w.matches(&self.title) && w.shows(&self.file)))
+    }
+
+    /// Return in the focused Zed window, for the trust dialog; skips the target file check
+    pub fn dismiss(&mut self) -> Result<(), Box<dyn Error>> {
+        if !self.state.0.values().any(|w| w.active && w.matches(&self.title)) {
+            return Err("focused window is not Zed: stopped".into());
+        }
+        let code = self.codes[&'\n'];
+        self.vk.key(self.start.elapsed().as_millis() as u32, code, 1);
+        self.queue.flush()?;
+        thread::sleep(Duration::from_millis(fastrand::u64(15..45)));
+        self.vk.key(self.start.elapsed().as_millis() as u32, code, 0);
         self.queue.roundtrip(&mut self.state)?;
         Ok(())
     }

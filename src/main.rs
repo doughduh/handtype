@@ -37,6 +37,8 @@ OPTIONS
   --off E[:L]     long time away, same form (L default 45-90)
   --thread ID     message this T3 Code thread on done or error
   --chatty        with --thread, also message on start, rest and return
+  --trust         press Return once on Zed's trust dialog if the file is not showing
+  --run CMD       after the file is verified, type CMD into Zed's terminal
   --commit MSG    after the file is verified, commit only that file with MSG
   --estimate      print the rough typing time and exit
   --list          print the open Zed window titles
@@ -61,7 +63,7 @@ T3 CODE
 
 ZED SETTINGS
   Turn off Vim mode, auto-indent, autoclose, completions, edit
-  predictions and format on save. The README has the exact keys.
+  predictions and format on save.
 
 ENVIRONMENT
   HANDTYPE_ZED    Zed launcher (default zed, e.g. zeditor on Arch)
@@ -152,6 +154,8 @@ struct Opts {
     thread: Option<String>,
     chatty: bool,
     commit: Option<String>,
+    trust: bool,
+    run: Option<String>,
     /// pee, eat, off: (every, length) in seconds
     away: [(Range, Range); 3],
 }
@@ -293,6 +297,22 @@ fn type_text(kb: &mut kbd::Keyboard, text: &str, o: &Opts) -> Result<(), Box<dyn
     Ok(())
 }
 
+fn terminal(kb: &mut kbd::Keyboard, cmd: &str) -> Result<(), Box<dyn Error>> {
+    // the palette focuses the terminal whether or not it is already open, a toggle key would not
+    kb.tap('\u{f704}')?;
+    sleep(700);
+    for c in "terminal panel: toggle focus\n".chars() {
+        kb.tap(c)?;
+        sleep(pause(c, 80.0, 0.0));
+    }
+    sleep(3000);
+    for c in cmd.chars().chain(['\n']) {
+        kb.tap(c)?;
+        sleep(pause(c, 200.0, 0.0));
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("Error: {e}");
@@ -312,6 +332,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         thread: None,
         chatty: false,
         commit: None,
+        trust: false,
+        run: None,
         away: [((0.0, 0.0), (0.0, 0.0)); 3],
     };
     let mut window = String::new();
@@ -333,6 +355,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--replace" => replace = true,
             "--edit" => edit = true,
             "--chatty" => o.chatty = true,
+            "--trust" => o.trust = true,
+            "--run" => o.run = Some(args.next().ok_or(USAGE)?),
             "--commit" => o.commit = Some(args.next().ok_or(USAGE)?),
             "--window" => window = args.next().ok_or(USAGE)?,
             "--list" => list = true,
@@ -398,6 +422,10 @@ fn session(
     let mut chars: BTreeSet<char> = text.chars().collect();
     chars.extend('a'..='z');
     chars.extend('A'..='Z');
+    chars.extend(['\u{1b}', '\u{f704}']);
+    if let Some(cmd) = &o.run {
+        chars.extend(cmd.chars().chain("terminal panel: toggle focus\n".chars()));
+    }
     let mut kb = kbd::Keyboard::new(chars, window)?;
     if create_file {
         fs::OpenOptions::new()
@@ -417,6 +445,14 @@ fn session(
         .to_string_lossy()
         .into_owned();
     kb.focus()?;
+    if o.trust && !kb.showing()? {
+        kb.dismiss()?;
+        sleep(1500);
+        kb.focus()?;
+    }
+
+    // closes completions, palette or search left open
+    kb.tap('\u{1b}')?;
 
     if o.chatty {
         tell(o, &format!("typing {file}"));
@@ -433,6 +469,9 @@ fn session(
         );
     }
     println!("typed and verified {file}");
+    if let Some(cmd) = &o.run {
+        terminal(&mut kb, cmd)?;
+    }
     if let Some(msg) = &o.commit {
         commit(path, msg)?;
     }
@@ -482,6 +521,8 @@ mod tests {
             thread: None,
             chatty: false,
         commit: None,
+        trust: false,
+        run: None,
             away: [((0.0, 0.0), (0.0, 0.0)); 3],
         })
     }
