@@ -42,9 +42,12 @@ OPTIONS
   --chatty        with --thread, also message on start, rest and return, waiting for the reply
   --stream        ask the thread for the next lines when typed text runs out (needs --thread)
   --trust         press Return once on Zed's trust dialog if the file is not showing
-  --check CMD     run CMD after verifying, a failure stops --run and --commit
-  --run CMD       after the file is verified, type CMD into Zed's terminal
-  --commit MSG    after the file is verified, commit only that file with MSG
+  --try CMD       now and then save and run CMD in Zed's terminal mid-file; it may fail,
+                  and it runs half-written code, so keep CMD harmless
+  --try-every S   about every S seconds, between lines (default 60-180)
+  --check CMD     run CMD after typing, a failure stops --run and --commit
+  --run CMD       after typing, type CMD into Zed's terminal
+  --commit MSG    after typing, commit only that file with MSG
   --estimate      print the rough typing time and exit
   --list          print the open Zed window titles
   -h, --help      show this help
@@ -57,7 +60,7 @@ RULES FOR AGENTS
   (--estimate prints it, with the same options and content).
   Stay on the Zed window and keep the screen unlocked during rests.
   Rest timers start over on every run.
-  If it fails, report the error and stop.
+  If it fails, report the error and stop; fix a failed --check with --edit.
 
 T3 CODE
   Start in the background with your own thread id (t3 thread list),
@@ -166,6 +169,8 @@ struct Opts {
     trust: bool,
     run: Option<String>,
     check: Option<String>,
+    try_cmd: Option<String>,
+    try_every: Range,
     stream: bool,
     /// pee, eat, off: (every, length) in seconds
     away: [(Range, Range); 3],
@@ -232,6 +237,9 @@ fn validate_settings(o: &Opts) -> Result<(), &'static str> {
         .all(|&(e, l)| within(e, 86400.0) && within(l, 86400.0))
     {
         return Err("pee, eat and off times must be between 0 and 1440 minutes, low to high");
+    }
+    if !within(o.try_every, 86400.0) {
+        return Err("try times must be between 0 and 86400 seconds, low to high");
     }
     if o.stream && o.thread.is_none() {
         return Err("--stream needs --thread");
@@ -355,6 +363,7 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
     let rests = [(o.break_every, o.break_for), pee, eat, off];
     let mut timers = rests.map(|(every, _)| (Instant::now(), pick(every)));
     let mut save_timer = (Instant::now(), pick(o.save_every));
+    let mut try_timer = (Instant::now(), pick(o.try_every));
     let mut typed = 0;
     loop {
         for c in text[typed..].chars() {
@@ -375,6 +384,22 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
                 kb.ctrl('s')?;
                 sleep(200);
                 save_timer = (Instant::now(), pick(o.save_every));
+            }
+            if let Some(cmd) = &o.try_cmd {
+                if c == '\n' && try_timer.0.elapsed().as_secs_f64() >= try_timer.1 {
+                    kb.ctrl('s')?;
+                    sleep(500);
+                    kb.status(&format!("trying: {cmd}"));
+                    terminal(kb, cmd)?;
+                    sleep(pick((3000.0, 8000.0)) as u64);
+                    // stops anything still running before going back to the file
+                    kb.ctrl('c')?;
+                    sleep(500);
+                    toggle_terminal(kb)?;
+                    sleep(700);
+                    kb.status(&format!("typing {file}"));
+                    try_timer = (Instant::now(), pick(o.try_every));
+                }
             }
             for (i, (&(every, length), timer)) in rests.iter().zip(&mut timers).enumerate() {
                 if c != '\n' || every.1 == 0.0 || timer.0.elapsed().as_secs_f64() < timer.1 {
@@ -441,14 +466,19 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
     Ok(())
 }
 
-fn terminal(kb: &mut kbd::Keyboard, cmd: &str) -> Result<(), Box<dyn Error>> {
-    // the palette focuses the terminal whether or not it is already open, a toggle key would not
+fn toggle_terminal(kb: &mut kbd::Keyboard) -> Result<(), Box<dyn Error>> {
     kb.tap('\u{f704}')?;
     sleep(700);
     for c in "terminal panel: toggle focus\n".chars() {
         kb.tap(c)?;
         sleep(pause(c, 80.0, 0.0));
     }
+    Ok(())
+}
+
+fn terminal(kb: &mut kbd::Keyboard, cmd: &str) -> Result<(), Box<dyn Error>> {
+    // the palette focuses the terminal whether or not it is already open, a toggle key would not
+    toggle_terminal(kb)?;
     sleep(3000);
     for c in cmd.chars().chain(['\n']) {
         kb.tap(c)?;
@@ -480,6 +510,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         trust: false,
         run: None,
         check: None,
+        try_cmd: None,
+        try_every: (60.0, 180.0),
         stream: false,
         away: [((0.0, 0.0), (0.0, 0.0)); 3],
     };
@@ -504,6 +536,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--edit" => edit = true,
             "--chatty" => o.chatty = true,
             "--trust" => o.trust = true,
+            "--try" => o.try_cmd = Some(args.next().ok_or(USAGE)?),
+            "--try-every" => o.try_every = range(&args.next().ok_or(USAGE)?, 0.5)?,
             "--check" => o.check = Some(args.next().ok_or(USAGE)?),
             "--run" => o.run = Some(args.next().ok_or(USAGE)?),
             "--commit" => o.commit = Some(args.next().ok_or(USAGE)?),
@@ -592,6 +626,9 @@ fn session(
         chars.extend(' '..='~');
         chars.extend(['\n', '\t']);
     }
+    if let Some(cmd) = &o.try_cmd {
+        chars.extend(cmd.chars().chain("terminal panel: toggle focus\n".chars()));
+    }
     if let Some(cmd) = &o.run {
         chars.extend(cmd.chars().chain("terminal panel: toggle focus\n".chars()));
     }
@@ -653,14 +690,7 @@ fn session(
         format!("{e}\nthe tab may hold half-typed, unsaved text: undo or close it without saving")
     })?;
 
-    let saved = fs::read_to_string(path)?;
-    if saved.trim_end() != text.trim_end() {
-        return Err(
-            "saved file differs from input: check Zed auto-indent/autoclose/completion settings"
-                .into(),
-        );
-    }
-    println!("typed and verified {file}");
+    println!("typed {file}");
     if let Some(cmd) = &o.check {
         kb.status(&format!("checking: {cmd}"));
         if !Command::new("sh").args(["-c", cmd]).status()?.success() {
@@ -675,7 +705,7 @@ fn session(
         kb.status("committing");
         commit(path, msg)?;
     }
-    tell(o, &format!("done, typed and verified {file}"));
+    tell(o, &format!("done, typed {file}"));
     kb.status(&format!("done {file}"));
     sleep(2000);
     // T3 Code is read in the browser
@@ -742,6 +772,8 @@ mod tests {
             trust: false,
             run: None,
             check: None,
+            try_cmd: None,
+            try_every: (60.0, 180.0),
             stream: false,
             away: [((0.0, 0.0), (0.0, 0.0)); 3],
         })

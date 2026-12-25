@@ -35,7 +35,7 @@ Use `--replace` with the whole file only when most of it changes.
 - Quote the marker (`'END'`) and pick one that is not a line in the content.
 - One file at a time. Start the next only after `done`.
 - Do not touch Zed or the file while typing runs.
-- On `failed`, report the error and stop. Do not retry.
+- On `failed`, report the error and stop. A failed `--check` is the exception: fix it with `--edit`.
 
 ## Messages
 
@@ -46,11 +46,11 @@ Messages start with `handtype:`. Reply as asked:
 
 ## Save tokens
 
-- Do not reread a file after `done`: handtype already verified it.
+- handtype does not compare the saved file with your input: after `done`, check it yourself.
 - Do not poll or wait. End the turn and let the message wake you.
 - Do not run `handtype --help` unless an option is needed.
 - Do not add `--chatty` unless asked.
 
 ## Options
 
-Speed, rests, `--stream` and browser flags: `handtype --help`. Use only the ones the user asks for.
+See `.agents/AGENTS.md` for the flags and what to vary each run.
