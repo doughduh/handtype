@@ -29,6 +29,7 @@ OPTIONS
   --wpm N         typing speed, changes every line and word (default 35-55)
   --typos N       percent chance of a corrected typo (default 1-3, 0 disables)
   --think N       percent chance of a long pause after a line (default 4-8)
+  --save-every S  save the file about every S seconds, between lines (default 0, off)
   --break-every S rest about every S seconds, between lines (default 0, off)
   --break-for S   rest length in seconds, about (default 10-30)
   --browse URL    open URL in the browser during each rest (needs --break-every)
@@ -155,6 +156,7 @@ struct Opts {
     think: Range,
     break_every: Range,
     break_for: Range,
+    save_every: Range,
     browse: Option<String>,
     thread: Option<String>,
     chatty: bool,
@@ -203,6 +205,9 @@ fn validate_settings(o: &Opts) -> Result<(), &'static str> {
     }
     if !within(o.break_every, 86400.0) || !within(o.break_for, 86400.0) {
         return Err("break times must be between 0 and 86400 seconds, low to high");
+    }
+    if !within(o.save_every, 86400.0) {
+        return Err("save times must be between 0 and 86400 seconds, low to high");
     }
     if !o
         .away
@@ -309,6 +314,7 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
     let [pee, eat, off] = o.away;
     let rests = [(o.break_every, o.break_for), pee, eat, off];
     let mut timers = rests.map(|(every, _)| (Instant::now(), pick(every)));
+    let mut save_timer = (Instant::now(), pick(o.save_every));
     let mut typed = 0;
     loop {
         for c in text[typed..].chars() {
@@ -322,6 +328,14 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
             }
             kb.tap(c)?;
             sleep(pause(c, base, think));
+            if c == '\n'
+                && o.save_every.1 > 0.0
+                && save_timer.0.elapsed().as_secs_f64() >= save_timer.1
+            {
+                kb.ctrl('s')?;
+                sleep(200);
+                save_timer = (Instant::now(), pick(o.save_every));
+            }
             for (i, (&(every, length), timer)) in rests.iter().zip(&mut timers).enumerate() {
                 if c != '\n' || every.1 == 0.0 || timer.0.elapsed().as_secs_f64() < timer.1 {
                     continue;
@@ -415,6 +429,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         think: (4.0, 8.0),
         break_every: (0.0, 0.0),
         break_for: (10.0, 30.0),
+        save_every: (0.0, 0.0),
         browse: None,
         thread: None,
         chatty: false,
@@ -435,6 +450,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--think" => o.think = range(&args.next().ok_or(USAGE)?, 0.0)?,
             "--break-every" => o.break_every = range(&args.next().ok_or(USAGE)?, 0.5)?,
             "--break-for" => o.break_for = range(&args.next().ok_or(USAGE)?, 0.5)?,
+            "--save-every" => o.save_every = range(&args.next().ok_or(USAGE)?, 0.5)?,
             "--browse" => o.browse = Some(args.next().ok_or(USAGE)?),
             "--pee" => o.away[0] = away(&args.next().ok_or(USAGE)?, (2.0, 5.0))?,
             "--eat" => o.away[1] = away(&args.next().ok_or(USAGE)?, (20.0, 40.0))?,
@@ -620,6 +636,7 @@ mod tests {
             think: (6.0, 6.0),
             break_every: (0.0, 0.0),
             break_for: (20.0, 20.0),
+            save_every: (0.0, 0.0),
             browse: None,
             thread: None,
             chatty: false,
