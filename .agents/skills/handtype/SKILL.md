@@ -36,6 +36,7 @@ Use `--replace` with the whole file only when most of it changes.
 - One file at a time. Start the next only after `done`.
 - Do not touch Zed or the file while typing runs.
 - On `failed`, report the error and stop. A failed `--check` is the exception: fix it with `--edit`.
+- On `verify failed` from `--verify-lines`, read the file, remove only text you did not send with `--edit`, then run `handtype path/to/file --resume`.
 
 ## Messages
 

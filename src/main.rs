@@ -975,7 +975,10 @@ fn one(file: &str, cli: &[String], mut text: String) -> Result<(), Box<dyn Error
         &o,
     )
     .inspect_err(|e| tell(&o, &format!("failed on {file}: {e}")))?;
-    let _ = fs::remove_file(state.with_extension("json"));
+    // an --edit fix keeps the stopped run resumable
+    if !edit {
+        let _ = fs::remove_file(state.with_extension("json"));
+    }
     Ok(())
 }
 
