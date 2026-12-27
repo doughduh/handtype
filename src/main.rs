@@ -32,6 +32,7 @@ OPTIONS
   --edit          stdin is old text, a line with =====, new text; types only what changed
   --resume        continue a stopped or killed run; without stdin, reuses its saved text and options
   --verify        compare the saved file with what was sent, a difference stops --run and --commit
+  --verify-lines  save and compare after every line, a difference stops the run (not with --edit)
   --app-id TEXT   part of the editor's Wayland app_id (default zed); keys stay Zed's
   --seed N        repeat the same random choices
   --ask-speed W   with --thread, ask the line speed once (default), never, each-line or every W lines
@@ -194,6 +195,7 @@ struct Opts {
     stream: bool,
     resume: bool,
     verify: bool,
+    verify_lines: bool,
     app: String,
     /// lines between speed questions: 0 never, u32::MAX once
     ask_every: u32,
@@ -441,6 +443,7 @@ fn type_text(
     text: &mut String,
     mut typed: usize,
     state: Option<&Path>,
+    path: &Path,
     o: &Opts,
 ) -> Result<(), Box<dyn Error>> {
     let file = kb.file.clone();
@@ -565,6 +568,19 @@ fn type_text(
                 (base, typos, think) = roll();
             }
             typed += c.len_utf8();
+            if c == '\n' && o.verify_lines {
+                kb.ctrl('s')?;
+                sleep(500);
+                // saving trims trailing spaces
+                let trim = |s: &str| s.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+                if let Some(diff) =
+                    differs(&trim(&text[..typed]), &trim(&fs::read_to_string(path)?))
+                {
+                    return Err(
+                        format!("verify failed, {diff}; fix the file, then --resume").into(),
+                    );
+                }
+            }
             if o.stop.get() {
                 kb.ctrl('s')?;
                 return Err(STOPPED.into());
@@ -672,6 +688,7 @@ impl Default for Opts {
             stream: false,
             resume: false,
             verify: false,
+            verify_lines: false,
             app: "zed".into(),
             ask_every: u32::MAX,
             max_breaks: u32::MAX,
@@ -739,6 +756,7 @@ fn parse(args: &[String]) -> Result<Cli, Box<dyn Error>> {
             "--stream" => o.stream = true,
             "--resume" => o.resume = true,
             "--verify" => o.verify = true,
+            "--verify-lines" => o.verify_lines = true,
             "--list" => c.list = true,
             "-h" | "--help" => c.help = true,
             _ if a.starts_with('-') => return Err(format!("unknown option {a}\n{USAGE}").into()),
@@ -749,7 +767,7 @@ fn parse(args: &[String]) -> Result<Cli, Box<dyn Error>> {
 }
 
 /// options a project file may set, none of them runs or opens anything
-const PROJECT: [&str; 11] = [
+const PROJECT: [&str; 12] = [
     "--wpm",
     "--typos",
     "--think",
@@ -761,6 +779,7 @@ const PROJECT: [&str; 11] = [
     "--ask-speed",
     "--stream-tail",
     "--verify",
+    "--verify-lines",
 ];
 
 fn project_args(text: &str) -> Result<Vec<String>, String> {
@@ -916,8 +935,8 @@ fn one(file: &str, cli: &[String], mut text: String) -> Result<(), Box<dyn Error
     }
     let mut before = None;
     if edit {
-        if o.stream || o.resume {
-            return Err("--edit cannot be used with --stream or --resume".into());
+        if o.stream || o.resume || o.verify_lines {
+            return Err("--edit cannot be used with --stream, --resume or --verify-lines".into());
         }
         (before, text) = fs::read_to_string(file)
             .map_err(Into::into)
@@ -1048,7 +1067,7 @@ fn session(
                 kb.ctrl_shift('k')?;
                 sleep(150);
             }
-            type_text(&mut kb, &mut new, 0, None, o)
+            type_text(&mut kb, &mut new, 0, None, path, o)
         }
         None if o.resume => {
             // the tab may be ahead of the disk
@@ -1064,12 +1083,12 @@ fn session(
             if extra {
                 kb.tap('\u{8}')?;
             }
-            type_text(&mut kb, text, at, state, o)
+            type_text(&mut kb, text, at, state, path, o)
         }
         None => {
             kb.ctrl('a')?;
             kb.tap('\u{8}')?;
-            type_text(&mut kb, text, 0, state, o)
+            type_text(&mut kb, text, 0, state, path, o)
         }
     };
     typed.map_err(|e| {
