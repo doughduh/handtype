@@ -64,6 +64,7 @@ pub struct Keyboard {
     pub file: String,
     bar: Option<crate::bar::Bar>,
     codes: HashMap<char, u32>,
+    order: Vec<char>,
     start: Instant,
 }
 
@@ -82,17 +83,42 @@ impl Keyboard {
         let vk = manager.create_virtual_keyboard(&seat, &qh, ());
 
         // One key per distinct character, so any layout and Unicode work.
-        let mut all = vec![CTRL, SHIFT, '\u{8}'];
-        all.extend(
+        let mut order = vec![CTRL, SHIFT, '\u{8}'];
+        order.extend(
             chars
                 .into_iter()
                 .filter(|&c| c != CTRL && c != SHIFT && c != '\u{8}'),
         );
-        if all.len() > 247 {
+        if order.len() > 247 {
             return Err("too many distinct characters (max 247)".into());
         }
-        let (mut codes, mut keycodes, mut symbols) = (HashMap::new(), String::new(), String::new());
-        for (i, c) in all.into_iter().enumerate() {
+        let mut codes = HashMap::new();
+        for (i, &c) in order.iter().enumerate() {
+            codes.insert(c, i as u32 + 1);
+        }
+        let map = Self::keymap(&order);
+        Self::upload(&vk, &map)?;
+
+        let mut state = State::default();
+        queue.roundtrip(&mut state)?;
+        Ok(Self {
+            queue,
+            state,
+            vk,
+            seat,
+            title,
+            app: app.to_lowercase(),
+            file: String::new(),
+            bar: crate::bar::Bar::new().ok(),
+            codes,
+            order,
+            start: Instant::now(),
+        })
+    }
+
+    fn keymap(order: &[char]) -> String {
+        let (mut keycodes, mut symbols) = (String::new(), String::new());
+        for (i, &c) in order.iter().enumerate() {
             let code = i as u32 + 1;
             let sym = match c {
                 CTRL => "Control_L".into(),
@@ -107,14 +133,17 @@ impl Keyboard {
             };
             keycodes += &format!("<K{code}> = {};\n", code + 8);
             symbols += &format!("key <K{code}> {{ [ {sym} ] }};\n");
-            codes.insert(c, code);
         }
         symbols += "modifier_map Control { <K1> };\nmodifier_map Shift { <K2> };\n";
-        let map = format!("xkb_keymap {{\nxkb_keycodes {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types {{ include \"complete\" }};\nxkb_compat {{ include \"complete\" }};\nxkb_symbols {{\n{symbols}}};\n}};\n\0");
+        format!("xkb_keymap {{\nxkb_keycodes {{ minimum = 8; maximum = 255;\n{keycodes}}};\nxkb_types {{ include \"complete\" }};\nxkb_compat {{ include \"complete\" }};\nxkb_symbols {{\n{symbols}}};\n}};\n\0")
+    }
+
+    fn upload(vk: &Vk, map: &str) -> Result<(), Box<dyn Error>> {
         let tmp = format!(
-            "{}/handtype-{}",
+            "{}/handtype-{}-{}",
             std::env::var("XDG_RUNTIME_DIR")?,
-            std::process::id()
+            std::process::id(),
+            fastrand::u64(..)
         );
         let mut f = fs::OpenOptions::new()
             .read(true)
@@ -124,21 +153,23 @@ impl Keyboard {
         fs::remove_file(&tmp)?;
         f.write_all(map.as_bytes())?;
         vk.keymap(1, f.as_fd(), map.len() as u32);
+        Ok(())
+    }
 
-        let mut state = State::default();
-        queue.roundtrip(&mut state)?;
-        Ok(Self {
-            queue,
-            state,
-            vk,
-            seat,
-            title,
-            app: app.to_lowercase(),
-            file: String::new(),
-            bar: crate::bar::Bar::new().ok(),
-            codes,
-            start: Instant::now(),
-        })
+    /// Add a character that was not known when the keymap was made, such as Unicode from --stream.
+    fn add_char(&mut self, c: char) -> Result<(), Box<dyn Error>> {
+        if self.codes.contains_key(&c) {
+            return Ok(());
+        }
+        if self.order.len() >= 247 {
+            return Err("too many distinct characters (max 247)".into());
+        }
+        self.order.push(c);
+        self.codes.insert(c, self.order.len() as u32);
+        let map = Self::keymap(&self.order);
+        Self::upload(&self.vk, &map)?;
+        self.queue.roundtrip(&mut self.state)?;
+        Ok(())
     }
 
     pub fn status(&mut self, text: &str) {
@@ -283,6 +314,7 @@ impl Keyboard {
     /// Press one key, but only while Zed is focused.
     pub fn tap(&mut self, c: char) -> Result<(), Box<dyn Error>> {
         self.wait()?;
+        self.add_char(c)?;
         let code = *self.codes.get(&c).ok_or("character missing from keymap")?;
         self.vk
             .key(self.start.elapsed().as_millis() as u32, code, 1);
