@@ -143,7 +143,8 @@ fn draw(font: &Font, text: &str, width: usize) -> Vec<u8> {
             let at = (y as usize * width + x as usize) * 4;
             for k in 0..3 {
                 let old = pixels[at + k] as u32;
-                pixels[at + k] = ((color[k] as u32 * a as u32 + old * (255 - a as u32)) / 255) as u8;
+                pixels[at + k] =
+                    ((color[k] as u32 * a as u32 + old * (255 - a as u32)) / 255) as u8;
             }
         }
     };

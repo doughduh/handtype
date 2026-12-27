@@ -16,8 +16,8 @@ Do not use edit tools to create or rewrite files.
        END
 
 handtype asks for the next chunk when typed text runs out: reply with
-only the next raw lines (including newlines, no code fence), or `done`
-when the file is complete.
+only the next raw lines inside one ``` fence, or `done` when the file is
+complete. Anything outside that form is ignored and asked again.
 
 ## Change a file
 
@@ -41,12 +41,14 @@ Use `--replace` with the whole file only when most of it changes.
 
 Messages start with `handtype:`. Reply as asked:
 - Speed and rest questions: only a number.
-- Next chunk questions: only the next raw lines, or `done` at the end.
+- Next chunk questions: only the next lines in one ``` fence, or `done` at the end.
+- When the user says pause, resume, stop, skip break or wpm N, reply with exactly that.
 - Chatty and done/failed messages: a few words, worded differently each time.
 
 ## Save tokens
 
-- handtype does not compare the saved file with your input: after `done`, check it yourself.
+- Pass `--verify` so handtype compares the saved file with your input.
+- After a killed or stopped run, use `handtype path/to/file --resume`.
 - Do not poll or wait. End the turn and let the message wake you.
 - Do not run `handtype --help` unless an option is needed.
 - Do not add `--chatty` unless asked.
@@ -56,5 +58,5 @@ Messages start with `handtype:`. Reply as asked:
 See `.agents/AGENTS.md` for the flags and what to vary each run.
 
 ## Before every run
-- Ask the user to turn WakaTime/Hackatime off in that Zed and terminal, so typed code is never logged as their time.
-- Do not run until they confirm. `sync_ai_disabled` does not count, it only stops AI detection.
+- Ask the user to turn coding time trackers off in that editor and terminal, so typed code is never logged as their time.
+- Do not run until they confirm.

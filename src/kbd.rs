@@ -39,8 +39,8 @@ struct Window {
 }
 
 impl Window {
-    fn matches(&self, title: &str) -> bool {
-        self.app_id.to_lowercase().contains("zed") && self.title.contains(title)
+    fn matches(&self, app: &str, title: &str) -> bool {
+        self.app_id.to_lowercase().contains(app) && self.title.contains(title)
     }
 
     /// Zed titles are "project — file name"
@@ -58,6 +58,8 @@ pub struct Keyboard {
     vk: Vk,
     seat: WlSeat,
     title: String,
+    /// part of the editor's app_id
+    app: String,
     /// Name of the target file; the focused window must be showing it
     pub file: String,
     bar: Option<crate::bar::Bar>,
@@ -66,7 +68,7 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    pub fn new(chars: BTreeSet<char>, title: String) -> Result<Self, Box<dyn Error>> {
+    pub fn new(chars: BTreeSet<char>, title: String, app: String) -> Result<Self, Box<dyn Error>> {
         let conn = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
         let qh = queue.handle();
@@ -100,6 +102,7 @@ impl Keyboard {
                 '\t' => "Tab".into(),
                 '\u{1b}' => "Escape".into(),
                 '\u{f704}' => "F1".into(),
+                '\u{f72b}' => "End".into(),
                 c => format!("U{:04X}", c as u32),
             };
             keycodes += &format!("<K{code}> = {};\n", code + 8);
@@ -130,6 +133,7 @@ impl Keyboard {
             vk,
             seat,
             title,
+            app: app.to_lowercase(),
             file: String::new(),
             bar: crate::bar::Bar::new().ok(),
             codes,
@@ -175,7 +179,7 @@ impl Keyboard {
         self.state
             .0
             .values()
-            .filter(|w| w.matches(""))
+            .filter(|w| w.matches(&self.app, ""))
             .map(|w| w.title.as_str())
             .collect()
     }
@@ -186,7 +190,7 @@ impl Keyboard {
             .state
             .0
             .values()
-            .filter(|w| w.matches(&self.title) && w.shows(&self.file))
+            .filter(|w| w.matches(&self.app, &self.title) && w.shows(&self.file))
             .count()
             > 1
         {
@@ -201,7 +205,7 @@ impl Keyboard {
                 .state
                 .0
                 .values()
-                .find(|w| w.matches("") && w.shows(&self.file));
+                .find(|w| w.matches(&self.app, "") && w.shows(&self.file));
             if let Some(handle) = shown.and_then(|w| w.handle.as_ref()) {
                 handle.activate(&self.seat);
                 self.queue.roundtrip(&mut self.state)?;
@@ -213,7 +217,7 @@ impl Keyboard {
             .state
             .0
             .values()
-            .filter(|w| w.matches(&self.title))
+            .filter(|w| w.matches(&self.app, &self.title))
             .collect();
         let [Window {
             handle: Some(handle),
@@ -251,11 +255,16 @@ impl Keyboard {
                 .state
                 .0
                 .values()
-                .any(|w| w.active && w.matches(&self.title) && w.shows(&self.file))
+                .any(|w| w.active && w.matches(&self.app, &self.title) && w.shows(&self.file))
             {
                 break;
             }
-            if !self.state.0.values().any(|w| w.matches(&self.title)) {
+            if !self
+                .state
+                .0
+                .values()
+                .any(|w| w.matches(&self.app, &self.title))
+            {
                 return Err("the Zed window is gone: stopped typing".into());
             }
             self.status("paused, go back to the file in Zed");
@@ -291,7 +300,7 @@ impl Keyboard {
             .state
             .0
             .values()
-            .any(|w| w.matches(&self.title) && w.shows(&self.file)))
+            .any(|w| w.matches(&self.app, &self.title) && w.shows(&self.file)))
     }
 
     /// Return in the focused Zed window, for the trust dialog; skips the target file check
@@ -300,7 +309,7 @@ impl Keyboard {
             .state
             .0
             .values()
-            .any(|w| w.active && w.matches(&self.title))
+            .any(|w| w.active && w.matches(&self.app, &self.title))
         {
             return Err("focused window is not Zed: stopped".into());
         }

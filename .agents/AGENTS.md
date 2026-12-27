@@ -26,11 +26,10 @@ Other flags, use when the job needs them:
 - `--check CMD`, `--run CMD`, `--commit MSG`, `--estimate`, `--list`
 
 ## When it's done
-- handtype doesn't compare the saved file, so read it back and match it against what you sent.
+- Pass `--verify`. Without it, read the file back and match it against what you sent.
 - Always pass `--check` with the project's build, test or syntax command.
 - Only use `--commit` in a later run, after the file checks out.
 - Read the result. If it fails, say so and fix it with `--edit`.
 
 Follow every rule in this file strictly.
 - Umm add thinking delays too the code section that u think would require thiking u need to add thinking delay there too
--Before all that before editing any file ask the user to add the line sync_ai_disabled = true to ~/.wakatime.cfg
