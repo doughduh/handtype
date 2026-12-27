@@ -58,7 +58,7 @@ RULES FOR AGENTS
   Pick a marker that is not a line in the content.
   Run one at a time, with a timeout longer than the typing time
   (--estimate prints it, with the same options and content).
-  Stay on the Zed window and keep the screen unlocked during rests.
+  Switching away pauses typing until the file is focused again. Keep the screen unlocked.
   Rest timers start over on every run.
   If it fails, report the error and stop; fix a failed --check with --edit.
 
@@ -426,7 +426,10 @@ fn type_text(kb: &mut kbd::Keyboard, text: &mut String, o: &Opts) -> Result<(), 
                 }
                 kb.status(&format!("{kind} rest, about {secs:.0}s"));
                 kb.idle(secs)?;
-                kb.focus()?;
+                // only take the window back if handtype switched away itself
+                if url.is_some() {
+                    kb.focus()?;
+                }
                 kb.status(&format!("typing {file}"));
                 if o.chatty {
                     say(o, "back, typing again");

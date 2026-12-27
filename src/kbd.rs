@@ -242,17 +242,38 @@ impl Keyboard {
         Ok(())
     }
 
+    /// Pause until the target file is focused again, keys never go anywhere else
+    fn wait(&mut self) -> Result<(), Box<dyn Error>> {
+        let mut paused = false;
+        loop {
+            self.queue.roundtrip(&mut self.state)?;
+            if self
+                .state
+                .0
+                .values()
+                .any(|w| w.active && w.matches(&self.title) && w.shows(&self.file))
+            {
+                break;
+            }
+            if !self.state.0.values().any(|w| w.matches(&self.title)) {
+                return Err("the Zed window is gone: stopped typing".into());
+            }
+            self.status("paused, go back to the file in Zed");
+            paused = true;
+            thread::sleep(Duration::from_millis(500));
+        }
+        if paused {
+            self.status(&format!("typing {}", self.file.clone()));
+            // time to let go of the keyboard and mouse
+            thread::sleep(Duration::from_millis(1500));
+            return self.wait();
+        }
+        Ok(())
+    }
+
     /// Press one key, but only while Zed is focused.
     pub fn tap(&mut self, c: char) -> Result<(), Box<dyn Error>> {
-        self.queue.roundtrip(&mut self.state)?;
-        if !self
-            .state
-            .0
-            .values()
-            .any(|w| w.active && w.matches(&self.title) && w.shows(&self.file))
-        {
-            return Err("focused Zed window is not showing the target file: stopped typing".into());
-        }
+        self.wait()?;
         let code = *self.codes.get(&c).ok_or("character missing from keymap")?;
         self.vk
             .key(self.start.elapsed().as_millis() as u32, code, 1);
@@ -303,6 +324,7 @@ impl Keyboard {
     }
 
     fn chord(&mut self, held: &[char], mask: u32, c: char) -> Result<(), Box<dyn Error>> {
+        self.wait()?;
         // some compositors ignore modifiers() and need the keys held
         for m in held {
             self.vk
